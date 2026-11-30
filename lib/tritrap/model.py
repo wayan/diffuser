@@ -6,6 +6,7 @@ import diffuser.util as du
 from tritrap.params import Params  # noqa: F401 (re-exported)
 from diffuser.util import vec, Y, Z, O
 from diffuser.geometry import rotate_until, landscape_diagonal
+from diffuser.develop import unroll_shape, shape_development, wrap, check
 
 class Model:
     """
@@ -117,17 +118,18 @@ class Model:
         for z0, z1 in reversed(self.join_tabs):     # going down the inner edge
             pts += [vec(xi, 0, z1), (vec(jx, 0, z1), js, jt), (vec(jx, 0, z0), jt, js), vec(xi, 0, z0)]
         return Part.Face(du.rounded_polygon(pts)).cut(
-            [self._center_tab_cut(), self._top_tab_cut(), self._hang_hole()]
+            self._center_tab_cut() + self._top_tab_cut() + [self._hang_hole()]
             + self._join_slits() + self._join_tab_cuts())
 
     def _hang_hole(self):
-        """Hole for hanging the trap, in the middle of the central disc's tab, its
-        bottom edge hangHoleGap above the central disc and pie slice lying on the vane."""
+        """Hole for hanging the trap in the central disc's tab, its center hangHoleInset
+        in from the tab's inner edge, toward the trap's center, its bottom edge
+        hangHoleGap above the central disc and pie slice lying on the vane."""
         P = self.P
         t, r = P.thickness, P.hangHoleDia/2
-        ci, co = self.center_tab
+        ci, _ = self.center_tab
         z = self.height + 2*t + P.hangHoleGap + r
-        return Part.makeCylinder(r, 2*t, vec((ci + co)/2, -t, z), Y)
+        return Part.makeCylinder(r, 2*t, vec(ci + P.hangHoleInset, -t, z), Y)
 
     @cached_property
     def join_tabs(self):
@@ -150,7 +152,7 @@ class Model:
         along the tab's neck between its cuts; past them, toward both ends of the
         tab, it bends in the vane's plane to the vane's outer side, toward its
         outer edge, so the tab's barbs bend aside on their way through and spring
-        back behind the vane."""
+        back behind the vane. Both ends get a relief hole."""
         P = self.P
         t, w, c = P.thickness, self.join_slit_width, P.joinTabCutLength
         x0, d = P.triangleSide/2, P.joinSlitCurveOffset
@@ -166,30 +168,41 @@ class Model:
 
         slits = []
         for z0, z1 in self.join_tabs:
-            path = Part.Wire([arc(z0 + c, -1).reversed(), Part.makeLine(vec(x0, 0, z0 + c), vec(x0, 0, z1 - c)),
-                              arc(z1 - c, 1)])
+            bottom, top = arc(z0 + c, -1), arc(z1 - c, 1)
+            path = Part.Wire([bottom.reversed(), Part.makeLine(vec(x0, 0, z0 + c), vec(x0, 0, z1 - c)), top])
             face = Part.Face(path.makeOffset2D(w/2, openResult=False))
             slits.append(face.translate(vec(y=-t)).extrude(vec(y=2*t)))
+            slits += [self._relief_hole(e.Vertexes[-1].Point) for e in (bottom, top)]
         return slits
+
+    def _relief_hole(self, at):
+        """Round hole through a sheet in the vane frame, centered at the closed end of
+        a cut, against tearing from there."""
+        t = self.P.thickness
+        return Part.makeCylinder(self.P.reliefHoleDia/2, 2*t, vec(at.x, -t, at.z), Y)
 
     def _join_tab_cuts(self):
         """Cuts along the vane's inner edge into both ends of each join tab, joinTabCutLength
-        long, as wide as the room the vane it goes through takes along it."""
+        long, as wide as the room the vane it goes through takes along it, with a
+        relief hole at their inner ends, where the barbs bend."""
         P = self.P
         t, w, l = P.thickness, self.join_slit_width, P.joinTabCutLength
         x0 = self.x_inner - w
         cuts = []
         for z0, z1 in self.join_tabs:
             cuts += [Part.makeBox(w, 2*t, l + t).translate(vec(x0, -t, z0 - t)),
-                     Part.makeBox(w, 2*t, l + t).translate(vec(x0, -t, z1 - l))]
+                     Part.makeBox(w, 2*t, l + t).translate(vec(x0, -t, z1 - l)),
+                     self._relief_hole(vec(x0 + w/2, 0, z0 + l)),
+                     self._relief_hole(vec(x0 + w/2, 0, z1 - l))]
         return cuts
 
     def _top_tab_cut(self):
         """Horizontal cut at the base of the outer top tab, a sheet thick for the pie
-        slice, from its inner edge outwards."""
+        slice, from its inner edge outwards, with a relief hole at its closed end."""
         P = self.P
         t, x0 = P.thickness, self.x_outer - P.topTabWidth
-        return Part.makeBox(P.topTabCutWidth + t, 2*t, t).translate(vec(x0 - t, -t, self.height))
+        return [Part.makeBox(P.topTabCutWidth + t, 2*t, t).translate(vec(x0 - t, -t, self.height)),
+                self._relief_hole(vec(x0 + P.topTabCutWidth, 0, self.height + t/2))]
 
     @cached_property
     def center_tab(self):
@@ -201,20 +214,24 @@ class Model:
 
     def _center_tab_cut(self):
         """Horizontal cut at the base of the central disc's tab, in from its outer edge,
-        high enough for the central disc and the pie slice lying on it."""
+        high enough for the central disc and the pie slice lying on it, with a relief
+        hole at its closed end."""
         P = self.P
         t, (_, co) = P.thickness, self.center_tab
-        return Part.makeBox(P.topCenterTabCutWidth + t, 2*t, 2*t).translate(
-            vec(co - P.topCenterTabCutWidth, -t, self.height))
+        x0 = co - P.topCenterTabCutWidth
+        return [Part.makeBox(P.topCenterTabCutWidth + t, 2*t, 2*t).translate(vec(x0, -t, self.height)),
+                self._relief_hole(vec(x0, 0, self.height + t))]
 
     def _center_slot(self):
         """Box through the central disc where the vane's tab goes through it, in the vane
-        frame. It stops short of the tab's base cut, so the disc slides into it."""
+        frame. It stops short of the tab's base cut, so the disc slides into it. With
+        relief holes at both its ends."""
         P = self.P
         w, t = P.thickness + P.slotClearance, P.thickness
         ci, co = self.center_tab
         l = co - P.topCenterTabCutWidth - ci
-        return Part.makeBox(l, w, 2*t).translate(vec(ci, -w/2, self.height - t))
+        return [Part.makeBox(l, w, 2*t).translate(vec(ci, -w/2, self.height - t)),
+                self._top_relief_hole(ci), self._top_relief_hole(ci + l)]
 
     @cached_property
     def vaneParts(self):
@@ -222,12 +239,19 @@ class Model:
         return [self.place(vane, ang) for ang in self.angles]
 
     def _funnel_slot(self):
-        """Slab through the funnel where the vane's tab crosses it, in the vane frame."""
+        """Slab through the funnel where the vane's tab crosses it, in the vane frame,
+        and relief holes at both its ends, square to the funnel."""
         P = self.P
         a, b = self.funnel_tab
         n = (b - a).normalize().cross(Y)*P.thickness     # reaches past the funnel surface on both sides
         face = Part.Face(Part.makePolygon([a - n, b - n, b + n, a + n, a - n]))
-        return du.thicken(face, vec(y=P.thickness + P.slotClearance))
+        holes = [Part.makeCylinder(P.reliefHoleDia/2, 2*n.Length, p - n, n) for p in (a, b)]
+        return [du.thicken(face, vec(y=P.thickness + P.slotClearance))] + holes
+
+    def _top_relief_hole(self, x):
+        """Relief hole through the top parts at x along the vane, in the vane frame."""
+        t = self.P.thickness
+        return Part.makeCylinder(self.P.reliefHoleDia/2, 2*t, vec(x, 0, self.height - t), Z)
 
     @cached_property
     def funnel_tab_angle(self):
@@ -243,19 +267,21 @@ class Model:
         funnelOverlap wide along the seam. Near the inner rim, each segment has a
         tongue past its counterclockwise edge, which lies on the next segment and
         tucks through a slit in it; the segments are alike, each with one tongue
-        and one slit, near its clockwise edge."""
+        and one slit, near its clockwise edge. The outline's corners are rounded by
+        funnelCornerRadius: laid flat, rounded there and wrapped back onto the cone."""
         P = self.P
         line = Part.makeLine(vec(P.innerWidth/2), vec(P.width/2, 0, self.funnel_height))
         cone = line.revolve(O, Z, 360)
-        slots = [self.place(self._funnel_slot(), ang) for ang in self.angles]
-        parts = []
-        for ang in self.angles:
-            center = self.funnel_tab_angle + 60 + ang
-            outline = self._wedge(center, P.funnelOverlap/2, -1, self.funnel_height + 1)
-            tongue = self._seam_prism(self._funnel_tongue(), center + 60)
-            slit = self._seam_prism(self._funnel_slit(), center - 60)
-            parts.append(cone.common(outline.fuse(tongue)).cut(slots + [slit]))
-        return parts
+        slots = [self.place(s, ang) for ang in self.angles for s in self._funnel_slot()]
+        center = self.funnel_tab_angle + 60
+        outline = self._wedge(center, P.funnelOverlap/2, -1, self.funnel_height + 1)
+        tongue = self._seam_prism(self._funnel_tongue(), center + 60)
+        raw = cone.common(outline.fuse(tongue))
+        flat, _ = unroll_shape(raw)
+        seg = wrap(du.round_face_corners(flat.Faces[0], P.funnelCornerRadius), shape_development(raw))
+        slit = [self._seam_prism(f, center - 60) for f in self._funnel_slit()]
+        seg = seg.cut(slots + slit)
+        return [seg.copy().rotate(O, Z, ang) for ang in self.angles]
 
     def _seam_prism(self, face, seam):
         """Vertical prism through the funnel of a plan face drawn in the seam frame:
@@ -282,29 +308,35 @@ class Model:
         return Part.Face(du.rounded_polygon(pts))
 
     def _funnel_slit(self):
-        """Plan face of the slit in the seam frame, for the previous segment's tongue,
-        funnelSlitGap past that segment's edge, along the seam, its ends rounded."""
+        """Plan faces of the slit in the seam frame, for the previous segment's tongue,
+        funnelSlitGap past that segment's edge, along the seam, its ends rounded,
+        1.5 sheet thicknesses wide for the tongue bending through; and of the relief
+        holes at its ends."""
         P = self.P
         x0, x1 = self._seam_span()
-        w = P.funnelSlitWidth
+        w = 1.5*P.thickness + P.slotClearance
         y, r = P.funnelOverlap/2 + P.funnelSlitGap + w/2, w/2
         def at(x, dy): return vec(x, y + dy, -1)
         # a straight line alone has no plane for makeOffset2D, so the stadium is drawn
-        return Part.Face(Part.Wire([
+        slit = Part.Face(Part.Wire([
             Part.makeLine(at(x0, -r), at(x1, -r)),
             Part.Arc(at(x1, -r), at(x1 + r, 0), at(x1, r)).toShape(),
             Part.makeLine(at(x1, r), at(x0, r)),
             Part.Arc(at(x0, r), at(x0 - r, 0), at(x0, -r)).toShape()]))
+        holes = [Part.Face(Part.Wire(Part.makeCircle(P.reliefHoleDia/2, at(x, 0)))) for x in (x0, x1)]
+        return [slit] + holes
 
     def _top_slot(self):
         """Box through the pie slice where the vane's outer top tab goes through it, in
         the vane frame, open to the rim. It starts past the tab's base cut, so the
-        slice slid in from outside holds in that cut with the strip before the slot."""
+        slice slid in from outside holds in that cut with the strip before the slot.
+        With a relief hole at its closed end."""
         P = self.P
         w, t = P.thickness + P.slotClearance, P.thickness
         x0 = self.x_outer - P.topTabWidth + P.topTabCutWidth
         l = P.width/2 + P.topOverlap - x0 + t     # past the rim
-        return Part.makeBox(l, w, 2*t).translate(vec(x0, -w/2, self.height - t))
+        return [Part.makeBox(l, w, 2*t).translate(vec(x0, -w/2, self.height - t)),
+                self._top_relief_hole(x0)]
 
     def _disc(self, r):
         return Part.Face(Part.Wire(Part.makeCircle(r, vec(z=self.height), Z)))
@@ -335,11 +367,13 @@ class Model:
         lie in one plane here; in reality they're stacked."""
         P = self.P
         center = self._disc(P.topCenterDia/2).cut(
-            [self.place(self._center_slot(), ang) for ang in self.angles])
+            [self.place(s, ang) for ang in self.angles for s in self._center_slot()])
         ring = self._disc(P.width/2 + P.topOverlap).cut(self._disc(self.slice_inner_radius))
         tab_angle = math.degrees(math.atan2(-self.offset, self.x_outer - P.topTabWidth/2))
-        cuts = [self._top_slot(), self._slice_slit()]
-        slices = [ring.common(self._wedge(tab_angle + ang, P.topSideOverlap/2))
+        cuts = self._top_slot() + self._slice_slit()
+        # the slices' corners rounded, then the slots cut
+        slices = [du.round_face_corners(ring.common(self._wedge(tab_angle + ang, P.topSideOverlap/2)).Faces[0],
+                                        P.topSliceCornerRadius)
                       .cut([self.place(c, ang) for c in cuts])
                   for ang in self.angles]
         return [center] + slices
@@ -357,21 +391,32 @@ class Model:
 
     def _slice_slit(self):
         """Box through the pie slice along the vane, from its inner arc out to the
-        central tab's base cut, in the vane frame; the tab goes through it."""
+        central tab's base cut, in the vane frame; the tab goes through it. With a
+        relief hole at its closed end."""
         P = self.P
         w, t = P.thickness + P.slotClearance, P.thickness
         x0 = self.slice_inner_x - t     # from past the arc
-        return Part.makeBox(P.topSliceReach + t, w, 2*t).translate(vec(x0, -w/2, self.height - t))
+        return [Part.makeBox(P.topSliceReach + t, w, 2*t).translate(vec(x0, -w/2, self.height - t)),
+                self._top_relief_hole(self.slice_inner_x + P.topSliceReach)]
 
     def unwrap(self, shp, cost=landscape_diagonal):
         """Part laid flat in the XY plane at z=0. Flat parts are just turned into
         the plane, keeping their exact edges; curved ones (the funnel) are
-        flattened through a mesh and turned to the angle with the lowest cost of
-        their bounding box, see rotate_until."""
+        developed exactly, holes and all, or where their surface can't be, flattened
+        through a mesh, and turned to the angle with the lowest cost of their
+        bounding box, see rotate_until."""
         if all(isinstance(f.Surface, Part.Plane) for f in shp.Faces):
             flat = shp.copy()
             rot = FreeCAD.Rotation(shp.Faces[0].normalAt(0, 0), Z)
             flat.Placement = FreeCAD.Placement(O, rot).multiply(flat.Placement)
         else:
-            flat = rotate_until(du.unwrapShape(self.doc, shp), du.linspace(0, 180, 360), cost)
+            try:
+                flat, edges = unroll_shape(shp)
+                da, dl = check(shp, flat, edges)
+                if da > 1e-3 or dl > 0.05:
+                    print(f"warning: developed part off by {da:.2%} in area, {dl:.3f} mm in an edge's length")
+            except NotImplementedError as e:
+                print(f"warning: {e}, flattened through a mesh")
+                flat = du.unwrapShape(self.doc, shp)
+            flat = rotate_until(flat, du.linspace(0, 180, 360), cost)
         return flat.translate(vec(z=-flat.BoundBox.ZMin))

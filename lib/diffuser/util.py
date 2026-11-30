@@ -204,6 +204,112 @@ def rounded_polygon(pts, closed=True):
             edges.append(Part.makeLine(start, end))
     return Part.Wire(edges)
 
+def round_curve_corner(e1, e2, r_in, r_out=None, exact=False, tol=1e-6):
+    """Round the corner where two edges meet, lines, arcs or splines alike: both are
+    cut back from the shared vertex, e1 by r_in and e2 by r_out (r_in if None),
+    measured along them, and joined by a curve tangent to both there, the same
+    curve rounded_polygon makes. With exact and equal cut-backs, a true arc of
+    radius r_in tangent to both is tried first, through the kernel's 2D fillet;
+    its radius then sets where it meets them, not the cut-back. The edges must lie
+    in a plane, and the cut-backs be shorter than they are.
+
+    Returns e1 and e2 trimmed back, and the rounding between them."""
+    r_out = r_in if r_out is None else r_out
+
+    def at_corner(e, other):
+        """Whether e ends at the corner (else it starts there), and the corner."""
+        for p, end in ((e.Vertexes[-1].Point, True), (e.Vertexes[0].Point, False)):
+            if any((p - q.Point).Length < 1e-5 for q in other.Vertexes):
+                return end, p
+        raise ValueError("the edges don't meet")
+
+    end1, corner = at_corner(e1, e2)
+    end2, _ = at_corner(e2, e1)
+
+    if exact and r_in == r_out:
+        try:
+            a, b = e1.valueAt(e1.FirstParameter if end1 else e1.LastParameter), \
+                   e2.valueAt(e2.FirstParameter if end2 else e2.LastParameter)
+            normal = (a - corner).cross(b - corner)
+            api = Part.ChFi2d.FilletAPI()
+            api.init(e1, e2, Part.Plane(corner, normal))
+            if api.perform(r_in) and api.numberOfResults(corner) > 0:
+                fillet, t1, t2 = api.result(corner)
+                return t1, fillet, t2
+        except Exception:
+            pass    # fall back to cutting back
+
+    def cut_back(e, at_end, r):
+        """Parameter r back from the corner along e, the point there, the direction
+        from it toward the corner, and e trimmed to it."""
+        if r >= e.Length:
+            raise ValueError(f"cut-back {r} not shorter than the edge, {e.Length:.3f}")
+        u = e.getParameterByLength(e.Length - r if at_end else r)
+        d = e.tangentAt(u)*(1 if at_end else -1)
+        trimmed = Part.Edge(e.Curve, e.FirstParameter, u) if at_end else Part.Edge(e.Curve, u, e.LastParameter)
+        return e.valueAt(u), d, trimmed
+
+    a, da, t1 = cut_back(e1, end1, r_in)
+    b, db, t2 = cut_back(e2, end2, r_out)
+
+    # middle control point: where the tangents at a and b meet, ahead of both; else,
+    # nearly tangent edges or a curve bending back within the cut-back, the corner
+    w = a - b
+    k = da.dot(db)
+    denom = 1 - k*k
+    p = corner
+    if denom > tol:
+        s = (k*db.dot(w) - da.dot(w))/denom     # along da from a
+        t = (db.dot(w) - k*da.dot(w))/denom     # along db from b
+        q = a + da*s
+        if 0 < s < 10*max(r_in, r_out) and 0 < t < 10*max(r_in, r_out) and (q - (b + db*t)).Length < 1e-3:
+            p = q
+    return t1, Part.BSplineCurve([a, p, b]).toShape(), t2
+
+def _ends_at(e, p):
+    return (e.Vertexes[-1].Point - p).Length < 1e-5
+
+def round_wire_corners(wire, r, min_angle=1.0):
+    """Closed planar wire with its corners rounded by round_curve_corner, each edge
+    cut back by r; corners where the edges turn by less than min_angle degrees,
+    already smooth, are left alone."""
+    edges = Part.__sortEdges__(wire.Edges)
+    n = len(edges)
+    if n < 2:
+        return wire
+    fillets = [None]*n
+    for i in range(n):
+        e1, e2 = edges[i], edges[(i + 1) % n]
+        corner = next(v.Point for v in e1.Vertexes if any((v.Point - w.Point).Length < 1e-5 for w in e2.Vertexes))
+        # directions of e1 into the corner and of e2 out of it
+        d1 = e1.tangentAt(e1.LastParameter) if _ends_at(e1, corner) else -e1.tangentAt(e1.FirstParameter)
+        d2 = -e2.tangentAt(e2.LastParameter) if _ends_at(e2, corner) else e2.tangentAt(e2.FirstParameter)
+        if math.degrees(d1.getAngle(d2)) < min_angle:
+            continue
+        edges[i], fillets[i], edges[(i + 1) % n] = round_curve_corner(e1, e2, r)
+    out = []
+    for e, f in zip(edges, fillets):
+        out += [e, f] if f else [e]
+    return Part.Wire(Part.__sortEdges__(out))
+
+def round_face_corners(face, r, min_angle=1.0):
+    """Planar face with the corners of its outline rounded, see round_wire_corners;
+    its holes kept as they are."""
+    outer = round_wire_corners(face.OuterWire, r, min_angle)
+    holes = [w for w in face.Wires if not w.isSame(face.OuterWire)]
+    return Part.makeFace([outer] + holes, "Part::FaceMakerBullseye").Faces[0]
+
+def by_length(e, n=120):
+    """The edge redrawn as a spline through n + 1 points spread evenly along its
+    length, so its parameter runs evenly along it, from its start to its end."""
+    # the ends taken as they are: by length, rounding can step just past them
+    pts = [e.valueAt(e.FirstParameter)] + \
+          [e.valueAt(e.getParameterByLength(min(e.Length*k/n, e.Length))) for k in range(1, n)] + \
+          [e.valueAt(e.LastParameter)]
+    bs = Part.BSplineCurve()
+    bs.interpolate(pts)
+    return bs.toShape()
+
 def sub_edge(e, uns):
     return Part.Edge(e.Curve, *lerp_list(*e.ParameterRange, uns))
 
@@ -290,7 +396,8 @@ def param_at_dist(edge):
 def reverse_edge(edge):
     c = edge.Curve.copy()
     c.reverse()
-    return c.toShape(*map(c.parameter, map(edge.valueAt, edge.ParameterRange)))
+    # the old ends' parameters on the reversed curve come in descending order
+    return c.toShape(*sorted(map(c.parameter, map(edge.valueAt, edge.ParameterRange))))
 
 sym_x_matrix = FreeCAD.Base.Matrix()
 sym_x_matrix.A11 = -1
