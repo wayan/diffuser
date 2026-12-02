@@ -900,17 +900,18 @@ class Model:
         """An edge through the points: a spline, a line where there are too few."""
         return Part.makeLine(pts[0], pts[-1]) if len(pts) < 3 else self._spline_through(pts)
 
-    def _dev_flap(self, A, B, away):
-        """A flash flap on the flat cover, folded along its back edge from A to B: that
-        chord moved flashFlapDepth square to it, toward away's side, its outer corners
-        rounded, as the 3D flap extrudes the back edge's piece straight back. As its
-        outline from A to B, edges."""
-        P, r = self.P, 5
+    def _dev_flap(self, A, B, away, depth=None, r=5):
+        """A flap on the flat cover, folded along its edge from A to B: that chord moved
+        depth, by default flashFlapDepth, a flash flap, as the 3D one extrudes the
+        back edge's piece straight back, square to it toward away's side, its outer
+        corners rounded r. As its outline from A to B, edges."""
+        P = self.P
+        depth = P.flashFlapDepth if depth is None else depth
         e = (B - A).normalize()
         n = vec(-e.y, e.x, 0)
         if n.dot(away) < 0:
             n = -n
-        CA, CB = A + n*P.flashFlapDepth, B + n*P.flashFlapDepth
+        CA, CB = A + n*depth, B + n*depth
         h = r/math.sqrt(2)
         edges = [Part.makeLine(A, CA - n*r),
                  Part.Arc(CA - n*r, CA - n*r + e*r + (n - e)*h, CA + e*r).toShape(),
@@ -946,8 +947,12 @@ class Model:
         """The flat cover: its outline, the front margin's edge and the back edge each
         splines through their points, joined by straight lines at the ends; on the
         back edge, along the flash head's sides, the flash flaps, from the head's
-        bottom up its straight sides, coverBackSide high. The front tabs' slits and
-        the bib's snap holes cut out."""
+        bottom up its straight sides, coverBackSide high; along its sides, the end
+        rulings, where it meets the back plate, from the flash head's corner to the
+        diffuser's and the margin past it, the folds onto the back plate, as the old
+        cover_fold: mountOffset down to it, coverFoldWidth on it, three snap holes,
+        the outer ones coverFoldHoleInset in from their ends, marks at the folds'
+        ends. The front tabs' slits and the bib's snap holes cut out."""
         P, L = self.P, self.cover_dev_layout
         margin, backs, fronts = self.cover_dev_margin, L["backs"], L["fronts"]
         total = self._length(backs)
@@ -968,9 +973,35 @@ class Model:
                 back += self._dev_flap(pts[0], pts[-1], away(pts[0], pts[-1]))
             else:
                 back.append(self._piece(pts))
-        face = Part.Face(Part.Wire([self._spline_through(margin), Part.makeLine(margin[-1], backs[-1]),
-                                    *back[::-1], Part.makeLine(backs[0], margin[0])]))
-        snaps = [Part.Face(Part.Wire(Part.makeCircle(P.snapHoleDia/2, p, vec(0, 0, 1))))
+        # the folds along the sides: from the flash head's corner to the diffuser's and
+        # coverFrontMargin past it, along the end ruling, as the old fold
+        middle = sum(fronts + backs, vec(0, 0, 0))*(1/(len(fronts) + len(backs)))
+        W = P.mountOffset + P.coverFoldWidth
+        marks = []
+        def fold(head, corner):
+            """The fold on the side from the head's corner: its far end, and its outline
+            from the head's corner to it."""
+            u = (corner - head).normalize()
+            end = corner + u*P.coverFrontMargin
+            edges = self._dev_flap(head, end, (head + end)*0.5 - middle, W, 6)
+            n = vec(-u.y, u.x, 0)
+            if n.dot((head + end)*0.5 - middle) < 0:
+                n = -n
+            # three snap holes, as the back plate's, _cover_fold_frame: from coverFoldHoleInset
+            # in from one end to as far in from the other, evenly, in the flap's middle
+            mid = n*(P.mountOffset + P.coverFoldWidth/2)
+            marks.extend((p + mid, P.snapHoleDia) for p in du.linspace(head + u*P.coverFoldHoleInset,
+                                                                       end - u*P.coverFoldHoleInset, 2))
+            marks.extend([(head + n*P.mountOffset, P.cornerMarkDia), (end + n*P.mountOffset, P.cornerMarkDia)])
+            return end, edges
+        lend, ledges = fold(backs[0], fronts[0])
+        rend, redges = fold(backs[-1], fronts[-1])
+        def joint(p, q):    # the step between a fold's end and the margin's, if any
+            return [Part.makeLine(p, q)] if (q - p).Length > 1e-6 else []
+        face = Part.Face(Part.Wire([self._spline_through(margin), *joint(margin[-1], rend),
+                                    *[e for e in reversed(redges)], *back[::-1],
+                                    *ledges, *joint(lend, margin[0])]))
+        snaps = [Part.Face(Part.Wire(Part.makeCircle(dia/2, p, vec(0, 0, 1)))) for p, dia in marks] + [Part.Face(Part.Wire(Part.makeCircle(P.snapHoleDia/2, p, vec(0, 0, 1))))
                  for p in self.cover_bib_snaps_flat]
         return face.cut(self.cover_dev_slits + snaps)
 
@@ -1018,8 +1049,18 @@ class Model:
         stitch = st.FlatStitch(p0, d, -n, max(ts) - min(ts), st.Params(
             tabIndent=P.coverStitch.tabIndent, numTabs=P.coverStitch.numTabs,
             shift=P.coverStitch.shift, thickness=P.thickness, tabHeight=P.coverStitch.tabHeight))
-        slit_part = merge_flat(slit_part, 0.02).cut(stitch.slots())
-        tab_part = merge_flat(Part.makeCompound(tab_part.Faces + stitch.tabs() + stitch.stopper_tabs()), 0.02)
+        # one outline, no inner edges, as the part with the tabs; its stitch slits cut after
+        slit_part = merge_flat(slit_part, 0.06)
+        if len(slit_part.Faces) > 1:
+            slit_part = slit_part.Faces[0].fuse(slit_part.Faces[1:]).removeSplitter()
+        slit_part = slit_part.cut(stitch.slots())
+        if len(slit_part.Faces) > 1:
+            slit_part = slit_part.Faces[0].fuse(slit_part.Faces[1:]).removeSplitter()
+        # one outline, no inner edges: closing the 0.1 mm between the tabs and their
+        # stoppers too; the front slits, 0.7 mm, and the holes, 1 mm, are wider
+        tab_part = merge_flat(Part.makeCompound(tab_part.Faces + stitch.tabs() + stitch.stopper_tabs()), 0.06)
+        if len(tab_part.Faces) > 1:
+            tab_part = tab_part.Faces[0].fuse(tab_part.Faces[1:]).removeSplitter()
         return slit_part, tab_part, dict(c0=c0, d=d, n=n, cut=cut, overlap=overlap)
 
     def cover_pairing(self, n=30):
@@ -1200,10 +1241,16 @@ class Model:
         curve. Above the corners it goes on up the cover's side lines, along the back
         plate, bibSideRise: there the bib hugs the cover, room to join them, and its
         rulings through that straight stretch make its sides, flat, closing it in.
-        Its parameter from 0 to 1 by length along it."""
+        All of it mountOffset outward of the cover's side lines, square to them, in
+        the back plate's plane: a snap's height, the bib wider than the cover. Its
+        parameter from 0 to 1 by length along it."""
         P = self.P
         corner = du.flip_x(self.diffuser_bottom_point)     # the left one
         d = (corner - du.flip_x(self.flash_side_point)).normalize()
+        out = self.back_plate_half_space_normal.cross(d).normalize()     # in the plate, square to the side line
+        if out.x > 0:                                   # outward, the left one to -x
+            out = -out
+        corner = corner + out*P.mountOffset
         z = corner.z - P.bibBackDrop
         low = vec(0, self._back_plate_y(z), z)
         # where the line on from the corner comes level with the lowest point
@@ -1558,6 +1605,311 @@ class Model:
         outline = bl + [A2] + br + fr[::-1] + [C2] + fl[::-1] + bl[:1]
         return Part.Face(Part.makePolygon(outline))
 
+    # ── bib4: ruled between the bib's back edge and a front edge going on from the cover ─
+
+    def _bib4_geom(self, at):
+        """bib4's front edge's frame for the cover ruling meeting the diffuser's front edge
+        at, a fraction of its length from its left end: (its back end, its front end,
+        its unit direction, the tip). The front edge lies in the plane of the ruling and
+        its mirror, which holds X; its tip where that plane meets the line from the
+        bib's back edge's bottom, its middle, falling bib4Angle below the Y axis toward
+        the front. None where the line runs along the plane, or meets it behind."""
+        rim, back = self.front_rim, self.cover_back_rim
+        s0 = rim.getParameterByLength(rim.Length*at)
+        s, u = min(self.cover_pairing_path, key=lambda su: abs(su[0] - s0))
+        B, S = back.valueAt(u), rim.valueAt(s)
+        d = (S - B).normalize()
+        normal = d.cross(X)
+        if normal.Length < 1e-9:
+            return None
+        normal.normalize()
+        bb = self.bib_back_edge
+        low = bb.valueAt((bb.FirstParameter + bb.LastParameter)/2)
+        a = math.radians(self.P.bib4Angle)
+        line = vec(0, math.cos(a), -math.sin(a))
+        if abs(line.dot(normal)) < 1e-9:
+            return None
+        t = (S - low).dot(normal)/line.dot(normal)
+        if t <= 0:
+            return None
+        return B, S, d, low + line*t
+
+    @cached_property
+    def bib4_ruling(self):
+        """The cover ruling bib4's front edge goes on from, of cover_pairing_path, as
+        _bib4_geom, with the fraction it meets the diffuser's front edge at, chosen
+        by bib4RulingFromPlate, the one whose front end is that far in front of the
+        back plate, square to it, along the left half; the end ruling lies on the
+        plate, 0, the others leave it; or, that None, at bib4RulingAt."""
+        P, rim = self.P, self.front_rim
+        if P.bib4RulingFromPlate is not None:
+            n, c = self.back_plate_half_space_normal, self.back_plate_point     # n points behind it
+            def from_plate(at):
+                return (c - rim.valueAt(rim.getParameterByLength(rim.Length*at))).dot(n)
+            at = min(du.linspace(0.005, 0.495, 98), key=lambda at: abs(from_plate(at) - P.bib4RulingFromPlate))
+        else:
+            at = P.bib4RulingAt
+        g = self._bib4_geom(at)
+        if g is None:
+            raise ValueError(f"bib4: the line from the back edge's bottom, falling {P.bib4Angle}°, doesn't meet "
+                             f"the front edge's plane in front; change bib4Angle or the ruling")
+        return (*g, at)
+
+    @cached_property
+    def bib4_front_points(self):
+        """bib4's front edge, points about 3 mm apart, from the left: in the plane of the
+        cover ruling bib4_ruling and its mirror, from the ruling's front end going on
+        its way, round down to the tip on the middle, x = 0, level there, and up into
+        the mirrored ruling's front end; each half a conic, an elliptic arc for
+        bib4Rho under 0.5."""
+        P = self.P
+        B, S, d, T, _ = self.bib4_ruling
+        s = (T.y - S.y)/d.y                     # the ruling on to the tip's depth
+        if s <= 0:
+            raise ValueError(f"bib4: its tip, y {T.y:.1f}, isn't on past the ruling's front end, "
+                             f"y {S.y:.1f}; make bib4Angle shallower or take a ruling nearer the plate")
+        c = Part.BezierCurve()
+        c.setPoles([S, S + d*s, T])
+        c.setWeight(2, P.bib4Rho/(1 - P.bib4Rho))
+        half = c.toShape().discretize(Distance=3.0)
+        return half + [du.flip_x(p) for p in reversed(half[:-1])]
+
+    @cached_property
+    def bib4_back_points(self):
+        """bib4's back edge: the bib's, bib_back_edge, points about 2 mm apart."""
+        return self.bib_back_edge.discretize(Distance=2.0)
+
+    @cached_property
+    def bib4_path(self):
+        """bib4's rulings, as the cover's, by least twist: (front index, back index) pairs,
+        each step along one edge only; and how far, in mm, the quads of the steps
+        along both were off flat, at most."""
+        pf, pb = self.bib4_front_points, self.bib4_back_points
+        path = self._least_twist_path(pf, self._directions(pf), pb, self._directions(pb))
+        out, off = path[:1], 0.0
+        for i, j in path[1:]:
+            i0, j0 = out[-1]
+            if i != i0 and j != j0:
+                n = (pb[j0] - pf[i0]).cross(pf[i] - pf[i0])
+                if n.Length > 1e-12:
+                    off = max(off, abs((pb[j] - pf[i0]).dot(n.normalize())))
+                out.append((i, j0))
+            out.append((i, j))
+        return out, off
+
+    @cached_property
+    def bib4(self):
+        """bib4 in place, a real ruled surface along its rulings, bib4_path, in a few faces,
+        the lens cut out, bib4LensClearance wider round and on 100 mm past its front;
+        the triangles only for laying it flat. Where the rulings fan, one end on one
+        point while the other goes on 3 steps or more, a true cone, lofted ruled from
+        that point to the other edge's stretch; between fans one ruled face through
+        the rulings whose ends both moved on since the last kept, so neither edge is
+        drawn through a point twice, both edges with the same parameters, so each
+        ruling joins its own ends. Neighbors share their boundary rulings."""
+        P = self.P
+        pf, pb = self.bib4_front_points, self.bib4_back_points
+        path, _ = self.bib4_path
+        fan_min = 3
+
+        def curve(pts, ts=None):
+            if len(pts) == 2:
+                return Part.makeLine(pts[0], pts[1])
+            bs = Part.BSplineCurve()
+            if ts is None:
+                bs.interpolate(pts)
+            else:
+                bs.interpolate(Points=pts, Parameters=ts)
+            return bs.toShape()
+
+        def cone(apex, base):
+            """A cone from the point apex to the curve through base, a ruled loft."""
+            return Part.makeLoft([Part.Vertex(apex), Part.Wire([curve(base)])], False, True).Faces
+
+        def ruled(nodes):
+            """One ruled face through the rulings of nodes whose ends both moved on."""
+            kept = [nodes[0]]
+            for i, j in nodes[1:]:
+                if i > kept[-1][0] and j > kept[-1][1]:
+                    kept.append((i, j))
+            if kept[-1] != nodes[-1]:
+                if len(kept) > 1:
+                    kept.pop()
+                kept.append(nodes[-1])
+            while len(kept) > 2 and not (kept[-1][0] > kept[-2][0] and kept[-1][1] > kept[-2][1]):
+                kept.pop(-2)
+            (i0, j0), (i1, j1) = kept[0], kept[-1]
+            if i0 == i1:                        # a stall too short to be a fan: still a cone
+                return cone(pf[i0], [pb[j] for j in range(j0, j1 + 1)])
+            if j0 == j1:
+                return cone(pb[j0], [pf[i] for i in range(i0, i1 + 1)])
+            F, B = [pf[i] for i, _ in kept], [pb[j] for _, j in kept]
+            run = [0.0]
+            for k in range(1, len(kept)):
+                run.append(run[-1] + ((F[k] - F[k - 1]).Length + (B[k] - B[k - 1]).Length)/2)
+            ts = [r/run[-1] for r in run]
+            return Part.makeRuledSurface(curve(F, ts), curve(B, ts)).Faces
+
+        faces, k, start = [], 0, 0
+        while k < len(path) - 1:
+            i, j = path[k]
+            m = k                               # the front going on, the back on one point
+            while m + 1 < len(path) and path[m + 1][1] == j:
+                m += 1
+            fan = ("back", m) if path[m][0] - i >= fan_min else None
+            if fan is None:
+                m = k                           # the back going on, the front on one point
+                while m + 1 < len(path) and path[m + 1][0] == i:
+                    m += 1
+                fan = ("front", m) if path[m][1] - j >= fan_min else None
+            if fan is None:
+                k += 1
+                continue
+            which, m = fan
+            if k > start:
+                faces += ruled(path[start:k + 1])
+            faces += (cone(pb[j], [pf[a] for a in range(i, path[m][0] + 1)]) if which == "back"
+                      else cone(pf[i], [pb[b] for b in range(j, path[m][1] + 1)]))
+            k = start = m
+        if start < len(path) - 1:
+            faces += ruled(path[start:])
+        print(f"bib4: a ruled surface in {len(faces)} face(s)")
+        lens = Part.makeCylinder(P.lensDia/2 + P.bib4LensClearance, P.lensLength + 100, -Y*P.lensLength, Y)
+        return Part.makeCompound(faces).cut(lens)
+
+    @cached_property
+    def bib4_flat(self):
+        """bib4 laid flat, triangle after triangle, every edge keeping its length; its
+        outline the front edge and the back edge, splines, and the end rulings."""
+        pf, pb = self.bib4_front_points, self.bib4_back_points
+        path, _ = self.bib4_path
+        F2, B2 = self._lay_path(pf, pb, path)
+        sp = self._spline_through
+        return Part.Face(Part.Wire([sp(F2), Part.makeLine(F2[-1], B2[-1]), sp(B2[::-1]),
+                                    Part.makeLine(B2[0], F2[0])]))
+
+    @cached_property
+    def bib_limiter_points(self):
+        """The points bib_limiter is drawn through, in the YZ plane, x = 0, in order: just
+        behind and below the bib's back edge's bottom, bibLimiterMargin; along bib4's
+        bottom line, from there falling bib4Angle, bibLimiterMargin below it, through
+        bibLimiterFollow of the way to the nose and on under it, the keel; the nose,
+        bibLimiterReach of the diffuser's depth along Y in front of the lens's front;
+        the round front, up from it: seen from above half an ellipse, its sides
+        bibRoundHalfWidth out and bibRoundDepth back, each point at bib4's height
+        there, so the prism along X cuts bib4 along it, until past bib4's side or
+        near the top; back to the handle's front line, bibHandleWidth in front of the
+        back plate, bibHandleDrop of the way down from the top to the round front's
+        top; up that line to the top, bibLimiterTop above the lens's axis, crossing
+        bib4's back edge where it rises higher, and back square to the plate there;
+        down along it, bibLimiterMargin behind it, so it keeps bib4's back edge, in its
+        plane. Above the round front only the handle stays, a strip along the back
+        plate: the top concave. Not by bib4's tip, which is cut off further out."""
+        P = self.P
+        bb = self.bib_back_edge
+        low = bb.valueAt((bb.FirstParameter + bb.LastParameter)/2)
+        m = P.bibLimiterMargin
+        a = math.radians(P.bib4Angle)
+        along = vec(0, math.cos(a), -math.sin(a))      # the bottom line, forward
+        down = vec(0, -math.sin(a), -math.cos(a))      # square to it, below
+        depth = self.diffuser.BoundBox.YMax
+        nose_y = P.bibLimiterReach*depth
+        if nose_y <= low.y:
+            raise ValueError(f"bib limiter: its nose, y {nose_y:.1f}, isn't in front of the back edge, y {low.y:.1f}")
+        y0 = self._back_plate_y(0)
+        k = self._back_plate_y(1) - y0
+        def behind_plate(z):        # bibLimiterMargin behind the back plate, at the height z, x = 0
+            return vec(0, y0 + k*z - m, z)
+        start = behind_plate((low + down*m).z)
+
+        def on_bottom(frac):
+            """The point below the bottom line, frac of the way in y from the start to the nose."""
+            y = start.y + (nose_y - start.y)*frac
+            return start + along*((y - start.y)/along.y)
+        follow = on_bottom(P.bibLimiterFollow)
+        keel = on_bottom(1.0)                           # under the bib's middle, at the nose
+        top = P.bibLimiterTop
+
+        # the round front: seen from above half an ellipse, its middle at the nose, its
+        # sides bibRoundHalfWidth out and bibRoundDepth back; each of its points taken
+        # to the YZ plane at bib4's height there, so the prism along X cuts bib4 along it
+        def height(x, y):
+            zs = [v.Point.z for v in self.bib4.section(Part.makeLine(vec(x, y, -FAR), vec(x, y, FAR))).Vertexes]
+            return min(zs) if zs else None
+        front = []
+        for t in du.linspace(0, math.pi/2, 12):
+            x, y = P.bibRoundHalfWidth*math.sin(t), nose_y - P.bibRoundDepth*(1 - math.cos(t))
+            z = height(x, y)
+            if z is None or z > top - m:        # past the bib's side, or above the handle's top
+                print(f"bib limiter: its round front stops {x:.1f} mm out, "
+                      + ("past bib4's side" if z is None else f"at {z:.1f}, near the top"))
+                break
+            front.append(vec(0, y, z))
+        if not front:
+            raise ValueError(f"bib limiter: bib4 doesn't reach its nose, y {nose_y:.1f}")
+        nose = front[-1]
+        # the handle: from the nose back to the line bibHandleWidth in front of the back
+        # plate, square to it, at the nose's height; up that line to the top; back to the
+        # plate there, and down along it, behind it, so the back edge, in its plane, stays
+        up = vec(0, k, 1).normalize()                  # up along the back plate, in YZ
+        ahead = vec(0, 1, -k).normalize()              # square to it, forward and up
+        def handle(z):              # on the handle's front line, at the height z
+            p = behind_plate(z) + ahead*(m + P.bibHandleWidth)
+            return p + up*((z - p.z)/up.z)
+        return [start, follow, keel, *front, handle(top - (top - nose.z)*P.bibHandleDrop),
+                behind_plate(top) + ahead*(m + P.bibHandleWidth),      # square out from the top
+                behind_plate(top), behind_plate((top + start.z)/2)]
+
+    @cached_property
+    def bib_limiter(self):
+        """A smooth closed curve in the YZ plane, x = 0, to cut bib4 by, swept along X:
+        a periodic spline through bib_limiter_points, following its bottom line
+        forward, on slightly up and forward, turning back at bibLimiterReach of the
+        diffuser's depth, back over the top."""
+        bs = Part.BSplineCurve()
+        bs.interpolate(self.bib_limiter_points, PeriodicFlag=True)
+        return bs.toShape()
+
+    @cached_property
+    def bib_limiter_solid(self):
+        """bib_limiter, the closed curve in the YZ plane, swept along X past the whole
+        model both ways: a solid, what of bib4 it holds stays."""
+        face = Part.Face(Part.Wire([self.bib_limiter]))
+        face.translate(-X*FAR/2)
+        return face.extrude(X*FAR)
+
+    @cached_property
+    def bib4_limited(self):
+        """bib4, the lens cut out, cut by the limiter: what of it lies within it. By a
+        boolean with the limiter swept into a solid; where that leaves next to nothing,
+        a boolean with a shell of many small triangles failing quietly, by keeping the
+        triangles whose middles are within the limiter's curve, seen along X: exact
+        to within a triangle."""
+        solid, bib = self.bib_limiter_solid, self.bib4
+        sb, bb = solid.BoundBox, bib.BoundBox
+        print(f"bib limiter: {'valid' if solid.isValid() else 'NOT valid'}, {solid.Volume:.0f} mm³, "
+              f"y {sb.YMin:.1f} … {sb.YMax:.1f}, z {sb.ZMin:.1f} … {sb.ZMax:.1f}; bib4 y {bb.YMin:.1f} … {bb.YMax:.1f}, "
+              f"z {bb.ZMin:.1f} … {bb.ZMax:.1f}")
+        try:
+            out = bib.common(solid)
+        except Exception as e:
+            print(f"warning: bib4: the limiter's boolean failed: {type(e).__name__}: {e}")
+            out = None
+        if out is None or out.Area < 0.01*bib.Area:
+            ring = [(p.y, p.z) for p in self.bib_limiter.discretize(Distance=1.0)]
+            def inside(y, z):           # by the crossings of a ray from (y, z) along +y
+                hit = False
+                for (y0, z0), (y1, z1) in zip(ring, ring[1:] + ring[:1]):
+                    if (z0 > z) != (z1 > z) and y < y0 + (z - z0)*(y1 - y0)/(z1 - z0):
+                        hit = not hit
+                return hit
+            kept = [f for f in bib.Faces if inside(f.CenterOfMass.y, f.CenterOfMass.z)]
+            print(f"warning: bib4: the limiter's boolean left {0 if out is None else out.Area:.0f} mm²; "
+                  f"kept the {len(kept)} of {len(bib.Faces)} triangles within it instead")
+            out = Part.makeCompound(kept)
+        print(f"bib4: {bib.Area:.0f} mm² before the limiter, {out.Area:.0f} after, in {len(out.Faces)} face(s)")
+        return out
+
     def bib_xy_pt(self, x, y):
         vz_probe      = 200 
         raw_pts, _ = self.bib_surface.intersect(Part.makeLine( vec(x,y, - vz_probe), vec(x,y,vz_probe)).Curve)
@@ -1684,6 +2036,16 @@ class Model:
             snap_holes.append(hole)
 
         return BibData(bib=Part.Compound([face, *flaps]), snap_holes=snap_holes, face=face)
+
+    @staticmethod
+    def one_outline(shape, close=0.06):
+        """A flat part as one outline, no inner edges: its pieces merged, cracks up to
+        2·close closed, see merge_flat; what faces are left fused, the edges between
+        them gone. Holes and slits wider than 2·close stay."""
+        shape = merge_flat(shape, close)
+        if len(shape.Faces) > 1:
+            shape = shape.Faces[0].fuse(shape.Faces[1:]).removeSplitter()
+        return shape
 
     def unwrap(self, shp, cost=landscape_diagonal, name="part"):
         """Part laid flat in the XY plane at z=0, turned to the angle with the lowest

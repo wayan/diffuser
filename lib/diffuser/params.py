@@ -126,7 +126,7 @@ class Params:
     withBib: bool = False         # the bib, left out for now
     bibBackShape: str = "plate"   # the new bib, a separate piece: its back edge "plate", in the back plate's plane, on from the cover's side lines, or "xz"
     bibBackRho: float = 0.5       # plate: its halves' fullness, as sideCurveRho
-    bibSideRise: float = 30       # plate: its back edge on up the cover's side lines, along the back plate, above the diffuser's corners: where it's joined, its sides
+    bibSideRise: float = 60       # plate: its back edge on up the cover's side lines, along the back plate, above the diffuser's corners: where it's joined, its sides
     bibBackY: float = 0           # xz: its back edge in the XZ plane at this y, by default the lens's front
     bibBackDrop: float = 18       # its lowest point, under the lens, this far below its ends
     bibDepth: float = 150         # its rulings on past its back edge to its front edge, from the apex where the diffuser's front edge points at its corners
@@ -164,6 +164,23 @@ class Params:
     bib3Spread: float = 20        # degrees they open toward the front
     bib3FrontReach: float = 40    # its front, a plane square to the band, this far past the front apex
     bib3LensClearance: float = 5  # the lens cut out of it this much wider round
+
+    # bib4, ruled between the bib's back edge and a front edge going on from a cover ruling
+    bib4RulingFromPlate: float = 120  # the cover ruling, chosen by how far its front end, on the diffuser's front edge, is in front of the back plate; the end ruling lies on it
+    bib4RulingAt: float = 0.2     # or, that None, where it meets the diffuser's front edge, as a fraction of its length from the left
+    bib4Angle: float = 30         # degrees the line from its back edge's bottom to its front edge's falls below the Y axis: its depth
+    bib4Rho: float = 0.4          # its front edge's halves' fullness; under 0.5 elliptic arcs
+    bib4LensClearance: float = 5  # the lens cut out of it this much wider round
+
+    # the bib limiter, a closed curve in the YZ plane to cut bib4 by
+    bibLimiterMargin: float = 5   # below its bottom line, behind its back, above its top
+    bibLimiterFollow: float = 0.5 # it follows the bottom line this much of the way to its nose, in y
+    bibLimiterReach: float = 0.75 # its nose, the front's middle, at this much of the diffuser's depth along Y, from the lens's front
+    bibRoundHalfWidth: float = 80 # its front, seen from above, half an ellipse this wide each side
+    bibRoundDepth: float = 60     # and coming this far back at its sides
+    bibHandleWidth: float = 25    # above its nose only a strip this wide along the back plate stays, the handle
+    bibHandleDrop: float = 0.6    # its front line, parallel to the back plate, down this much of the way from the top to the nose's height: the dip's depth
+    bibLimiterTop: float = 20     # its top, this high above the lens's axis, crossing bib4's back edge where it rises higher
     bib2TabAt: tuple = (0.15, 0.85)   # its tabs into the back plate, as fractions along its back edge
     bib2TabLength: float = 10     # along it
     bib2TabDepth: float = 8       # through the plate
