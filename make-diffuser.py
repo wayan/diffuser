@@ -10,7 +10,9 @@ import diffuser.model as model
 import diffuser.util as du
 from diffuser.util import X, Y
 from diffuser.grid import Grid
-from diffuser.cutfile import export_svg
+from diffuser.baffle import Baffle
+from diffuser.baffle_params import BaffleParams
+from diffuser.cutfile import export_pdf
 
 def diffuser_parts(diff):
     """All parts of the diffuser by name, in their assembled position; the cover
@@ -68,33 +70,87 @@ def show_view(diff):
     print(f"front rim: {'in view at ' + str(seen) + ' of ' + str(len(rim)) + ' points, ' if seen else ''}"
           f"closest {min(clear):.1f} mm outside the view with its margins, farthest {max(clear):.1f} mm")
 
-def show_on_sheet(flat, name, at, width=400, height=300, step=1):
+def show_on_sheet(flat, name, at, width=400, height=300, step=1, folds=(), cut_color=(255, 0, 0),
+                  fold_color=(0, 0, 255)):
     """Lay the flat part on a sheet width × height mm, its corner at at: turned, in
     step degree steps, to the angle where it fits with the most room to spare, or,
     fitting at none, overflows least; shown with the sheet's outline, printed
-    whether it fits, and written so to name.svg beside this script, the drawing the
-    sheet: its outlines, outer and holes, as cutting paths, a hairline in clear red,
-    see cutfile."""
+    whether it fits, and written so to name.pdf beside this script, the page the
+    sheet: its outlines, outer and holes, as cutting paths, a hairline in cut_color,
+    see cutfile. folds: its fold lines, edges, turned and moved with it, drawn in
+    fold_color, not cut."""
     c = flat.BoundBox.Center
-    best = None
-    for k in range(int(180/step)):
-        bb = flat.copy().rotate(c, FreeCAD.Vector(0, 0, 1), k*step).BoundBox
-        # the room to spare, the tighter way: negative where it overflows
-        room = min(width - bb.XLength, height - bb.YLength)
-        if best is None or room > best[0]:
-            best = (room, k*step)
-    room, angle = best
+
+    def room(angle):
+        """The room to spare at angle, the tighter way: negative where it overflows."""
+        bb = flat.copy().rotate(c, FreeCAD.Vector(0, 0, 1), angle).BoundBox
+        return min(width - bb.XLength, height - bb.YLength)
+    # every 5° first, then by step round the best: 45 tries, not 180
+    coarse = max(range(0, 180, 5), key=room)
+    angle = max((a % 180 for a in range(coarse - 4, coarse + 5, step)), key=room)
+    spare = room(angle)
     placed = flat.copy().rotate(c, FreeCAD.Vector(0, 0, 1), angle)
     bb = placed.BoundBox
-    placed.translate(at + FreeCAD.Vector((width - bb.XLength)/2 - bb.XMin, (height - bb.YLength)/2 - bb.YMin, 0))
+    move = at + FreeCAD.Vector((width - bb.XLength)/2 - bb.XMin, (height - bb.YLength)/2 - bb.YMin, 0)
+    placed.translate(move)
+    lines = [f.copy().rotate(c, FreeCAD.Vector(0, 0, 1), angle).translate(move) for f in folds]
     Part.show( Part.makePolygon([at, at + FreeCAD.Vector(width, 0, 0), at + FreeCAD.Vector(width, height, 0),
                                  at + FreeCAD.Vector(0, height, 0), at]), f"{name}-sheet" )
     Part.show( placed, f"{name}-on-sheet" )
+    if lines:
+        Part.show( Part.makeCompound(lines), f"{name}-folds-on-sheet" )
     print(f"{name} on a {width} × {height} mm sheet: turned {angle}°, {bb.XLength:.1f} × {bb.YLength:.1f} mm, "
-          + (f"fits, {room:.1f} mm to spare" if room >= 0 else f"DOESN'T FIT, {-room:.1f} mm over"))
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".svg")
-    export_svg([placed], path, size=(width, height), origin=(at.x, at.y), color=(255, 0, 0))
+          + (f"fits, {spare:.1f} mm to spare" if spare >= 0 else f"DOESN'T FIT, {-spare:.1f} mm over"))
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".pdf")
+    export_pdf([placed, *lines], path, size=(width, height), origin=(at.x, at.y),
+               color=[tuple(cut_color)] + [tuple(fold_color)]*len(lines))
     print(f"{name}: written to {path}")
+
+def baffle_variants():
+    """16 baffles, round holes, every combination of: a finer or coarser grid, pitch 3
+    or 4 mm; the middle 5, 15, 25 or 35 % open; the holes growing steadily from the
+    middle, gamma 1, or late, a dense middle plateau, gamma 3. The rest the defaults,
+    web and smallest hole 1 mm. As (name, BaffleParams) pairs, named by baffle_name."""
+    out = []
+    for pitch in (3.0, 4.0):
+        for f0 in (0.05, 0.15, 0.25, 0.35):
+            for gamma in (1.0, 3.0):
+                out.append(BaffleParams(pitch=pitch, f0=f0, gamma=gamma))
+    return [(baffle_name(bp), bp) for bp in out]
+
+def baffle_name(bp):
+    """A baffle's name by its parameters: pitch, the middle's open percent, gamma, and
+    hex where its holes are; say baffle-p3-f15-g1, baffle-p4-f05-g3-hex."""
+    return (f"baffle-p{bp.pitch:g}-f{round(bp.f0*100):02d}-g{bp.gamma:g}"
+            + ("-hex" if bp.hexHoles else ""))
+
+def show_baffles(P, at, columns=4, gap=10):
+    """Lay the baffle_variants out in a grid from at, columns across, gap mm apart; write
+    each to its own PDF, name.pdf, the drawing it and its margin round it, and all of
+    them, as laid out, to baffles.pdf; print which is which."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    made = [(name, Baffle(bp)) for name, bp in baffle_variants()]
+    shapes = [(name, b, b.shape()) for name, b in made]
+    cw = max(s.BoundBox.XLength for _, _, s in shapes) + gap
+    ch = max(s.BoundBox.YLength for _, _, s in shapes) + gap
+    rows = -(-len(shapes)//columns)
+    placed = []
+    print(f" {'baffle':22} holes  pitch  middle open  gamma   holes, size")
+    for k, (name, b, s) in enumerate(shapes):
+        bb, m = s.BoundBox, b.P.margin
+        export_pdf([s], os.path.join(here, name + ".pdf"), size=(bb.XLength + 2*m, bb.YLength + 2*m),
+                   origin=(bb.XMin - m, bb.YMin - m), color=P.cutColor)
+        # in the grid: the first row at the top, each centred in its cell
+        cell = at + FreeCAD.Vector((k % columns)*cw, (rows - 1 - k//columns)*ch, 0)
+        p = s.copy().translate(cell + FreeCAD.Vector((cw - bb.XLength)/2 - bb.XMin, (ch - bb.YLength)/2 - bb.YMin, 0))
+        Part.show(p, name)
+        placed.append(p)
+        print(f" {name:22} {'hex  ' if b.P.hexHoles else 'round'}  {b.P.pitch:5.1f}  {b.P.f0:11.0%}  {b.P.gamma:5.1f}   "
+              f"{len(b.holes)}, {2*b.A:.1f} × {2*b.B:.1f} mm")
+    W, H = columns*cw, rows*ch
+    path = os.path.join(here, "baffles.pdf")
+    export_pdf(placed, path, size=(W, H), origin=(at.x, at.y), color=P.cutColor)
+    print(f"{len(shapes)} baffles, each in its own PDF, and all on one {W:.0f} × {H:.0f} mm sheet in {path}")
 
 def show_unwrapped(diff, parts):
     """Show every part laid flat in the XY plane, side by side, clear of the
@@ -115,15 +171,29 @@ ONLY_DIFFUSERS = True
 # and with them the parts laid flat, or not: computing them takes time
 SHOW_FLAT = True
 # the bibs other than bib4, and any bib laid flat, or not
+# no bib at all, for now: bib4 neither; overrides the two below
+SHOW_BIBS = False
 SHOW_OTHER_BIBS = False
-SHOW_BIB_FLAT = False
+SHOW_BIB_FLAT = True
+
+import time
+_lap = [time.monotonic(), time.monotonic()]
+
+def lap(name):
+    """Print how long the step just done, name, took, and the time so far."""
+    now = time.monotonic()
+    print(f"[{now - _lap[1]:6.1f} s  {now - _lap[0]:6.1f} s in all]  {name}")
+    _lap[1] = now
 
 def do_stuff(doc):
-    P = model.Params(coverConnectedByTabs=False, skipMiddleTab=True)
+    P = model.Params(skipMiddleTab=True)
     diff = model.Model(doc, P)
 
     if ONLY_DIFFUSERS:
+        lap("start")
         Part.show( diff.diffuser, "diffuser" )
+        # and the diffuser as cut: its flat pattern, the front drawn in 2D, mapped back onto its cone
+        Part.show( diff.diffuser_from_flat, "diffuser-from-flat" )
         b3 = diff.diffuser.BoundBox
         print(f"diffuser: {b3.XLength:.1f} × {b3.YLength:.1f} × {b3.ZLength:.1f} mm (x × y × z), "
               f"x {b3.XMin:.1f} … {b3.XMax:.1f}, y {b3.YMin:.1f} … {b3.YMax:.1f}, z {b3.ZMin:.1f} … {b3.ZMax:.1f}")
@@ -131,7 +201,7 @@ def do_stuff(doc):
         Part.show( diff.cover_back_rim, "cover-back-rim" )
         Part.show( diff.front_rim, "front-rim" )      # the diffuser's front edge, the cover's front
         # the other bibs, bib, bib2 and bib3, hidden for now, and not computed
-        if SHOW_OTHER_BIBS:
+        if SHOW_BIBS and SHOW_OTHER_BIBS:
             # the new bib's back edge, and how clear it is of the view and the lens
             bib_back = diff.bib_back_edge
             Part.show( bib_back, "bib-back-edge" )
@@ -195,34 +265,45 @@ def do_stuff(doc):
                 fb3 = b3flat.BoundBox
                 Part.show( b3flat.translate(FreeCAD.Vector(-400 - fb3.XMax, -fb3.YMax - 50, 0)), "bib3-flat" )
                 print(f"bib3 laid flat: {fb3.XLength:.1f} × {fb3.YLength:.1f} mm, {'valid' if b3flat.isValid() else 'NOT valid'}")
-        # bib4, ruled between the bib's back edge and a front edge going on from a cover
-        # ruling, in place, the lens cut out, its front edge and the ruling; laid flat
-        Part.show( diff.bib4_limited, "bib4" )        # cut by the limiter
-        Part.show( diff.bib4, "bib4-uncut" )
-        Part.show( Part.makePolygon(diff.bib4_front_points), "bib4-front-edge" )
-        Part.show( Part.makePolygon(diff.bib4_back_points), "bib4-back-edge" )
-        rB, rS, _, _, at4 = diff.bib4_ruling
-        Part.show( Part.makeCompound([Part.makeLine(rB, rS), Part.makeLine(du.flip_x(rB), du.flip_x(rS))]),
-                   "bib4-cover-rulings" )
-        f4 = diff.bib4_front_points
-        tip = f4[len(f4)//2]
-        _, off4 = diff.bib4_path
-        print(f"bib4: the cover ruling {(diff.back_plate_point - rS).dot(diff.back_plate_half_space_normal):.1f} mm "
-              f"in front of the back plate, at {at4:.2f} of the front edge, its bottom falling {P.bib4Angle}°, from x {rB.x:.1f}, y {rB.y:.1f}, z {rB.z:.1f} to x {rS.x:.1f}, y {rS.y:.1f}, "
-              f"z {rS.z:.1f}; its tip at y {tip.y:.1f}, z {tip.z:.1f}; its quads off flat by up to {off4:.2f} mm; "
-              f"{min(diff.view.clearance(p, P.viewMarginAngle, P.viewMarginOffset) for p in f4):.1f} mm outside the view")
-        # the bib limiter, the closed curve in the YZ plane bib4 is to be cut by, and the
-        # points it's drawn through
-        Part.show( diff.bib_limiter, "bib-limiter" )
-        lp = diff.bib_limiter_points
-        Part.show( Part.makePolygon(lp + lp[:1]), "bib-limiter-points" )
-        print("bib limiter through: " + "; ".join(f"y {p.y:.1f}, z {p.z:.1f}" for p in lp)
-              + f"; the diffuser {diff.diffuser.BoundBox.YMax:.1f} mm deep")
-        if SHOW_BIB_FLAT:
-            b4flat = diff.bib4_flat
-            fb4 = b4flat.BoundBox
-            Part.show( b4flat.translate(FreeCAD.Vector(-400 - fb4.XMax, -fb4.YMax - 400, 0)), "bib4-flat" )
-            print(f"bib4 laid flat: {fb4.XLength:.1f} × {fb4.YLength:.1f} mm, {'valid' if b4flat.isValid() else 'NOT valid'}")
+        lap("the diffuser, the back edges")
+        # bib4, for now not at all
+        if SHOW_BIBS:
+            # bib4, ruled between the bib's back edge and a front edge going on from a cover
+            # ruling: for now only laid flat and cut there, by the 2D limiter, its body and
+            # handle; nothing of it in place, no YZ limiter
+            rB, rS, _, _, at4 = diff.bib4_ruling
+            f4 = diff.bib4_front_points
+            tip = f4[len(f4)//2]
+            _, off4 = diff.bib4_path
+            print(f"bib4: the cover ruling {(diff.back_plate_point - rS).dot(diff.back_plate_normal):.1f} mm "
+                  f"in front of the back plate, at {at4:.2f} of the front edge, its bottom falling {P.bib4Angle}°; "
+                  f"its tip at y {tip.y:.1f}, z {tip.z:.1f}; its quads off flat by up to {off4:.2f} mm")
+            # what its surface is made of, by the pairing's own steps: each run of steps along
+            # both edges one developable stretch, each run holding a point of one edge one fan
+            kinds = [kind for kind, _, _ in diff.bib4_strip.runs]
+            print(f"bib4: {len(kinds)} face(s): {kinds.count('both')} stretch(es) where both edges go on, "
+                  f"{kinds.count('back') + kinds.count('front')} fan(s), {kinds.count('back')} from a point "
+                  f"of the back edge, {kinds.count('front')} from a point of the front edge")
+            if SHOW_BIB_FLAT:
+                lap("bib4 pairing")
+                b4flat = diff.bib4_flat_cut
+                cb = b4flat.BoundBox
+                Part.show( b4flat.copy().translate(FreeCAD.Vector(-400 - cb.XMax, -cb.YMax - 400, 0)), "bib4-flat" )
+                # the 2D limiter it's cut by, as an outline, in the same place over it
+                Part.show( Part.makeCompound(diff.bib4_flat_cutter.Wires).translate(FreeCAD.Vector(-400 - cb.XMax, -cb.YMax - 400, 0)),
+                           "bib4-flat-cutter" )
+                # and the whole of it, uncut, beside it, to the left, 100 mm clear
+                whole = diff.bib4_flat
+                wb = whole.BoundBox
+                Part.show( whole.copy().translate(FreeCAD.Vector(-400 - cb.XLength - 100 - wb.XMax, -wb.YMax - 400, 0)),
+                           "bib4-flat-uncut" )
+                print(f"bib4 laid flat, uncut: {wb.XLength:.1f} × {wb.YLength:.1f} mm")
+                print(f"bib4 laid flat, cut: {cb.XLength:.1f} × {cb.YLength:.1f} mm, "
+                      f"{'valid' if b4flat.isValid() else 'NOT valid'}")
+                # and mapped back in place, through the triangles it was laid flat by
+                lap("bib4 laid flat and cut")
+                Part.show( diff.bib4_cut_3d, "bib4-cut" )
+                lap("bib4 cut, in place")
         # the cover's rulings, paired for a developable surface
         f, b = diff.front_rim, diff.cover_back_rim
         for name, pairs in (("developable", diff.cover_pairing(30)),):
@@ -236,16 +317,23 @@ def do_stuff(doc):
         # the cover from all those rulings, flat triangles, and laid flat, beside the model
         _, off = diff.cover_dev_triangles
         Part.show( diff.cover_dev, "cover-dev" )
-        # where the bib's wings would snap onto the cover: small spheres, the holes are 1 mm
-        Part.show( Part.makeCompound([Part.makeSphere(2.5, p) for p in diff.cover_bib_snaps]), "cover-bib-snaps" )
-        print("bib snaps on the cover: " + "; ".join(f"x {p.x:.1f}, y {p.y:.1f}, z {p.z:.1f}" for p in diff.cover_bib_snaps))
         print(f"cover: quads off flat by up to {off:.2f} mm")
+        lap("the cover rulings, the cover in place")
         if SHOW_FLAT:
             flat = diff.cover_dev_flat
             bb = flat.BoundBox
             Part.show( flat.copy().translate(FreeCAD.Vector(400 - bb.XMin, -bb.YMin, 0)), "cover-dev-flat" )
+            # its outline and slits on their own, in the same place: to see the shape even where
+            # the face fails
+            Part.show( Part.makeCompound(flat.Wires).translate(FreeCAD.Vector(400 - bb.XMin, -bb.YMin, 0)),
+                       "cover-dev-flat-outline" )
+            Part.show( Part.makeCompound(diff.cover_dev_slits).translate(FreeCAD.Vector(400 - bb.XMin, -bb.YMin, 0)),
+                       "cover-dev-flat-slits" )
+            Part.show( Part.makeCompound(diff.cover_dev_folds).translate(FreeCAD.Vector(400 - bb.XMin, -bb.YMin, 0)),
+                       "cover-dev-flat-folds" )
             print(f"cover laid flat {bb.XLength:.1f} × {bb.YLength:.1f} mm, "
                   f"{'valid' if flat.isValid() else 'NOT valid, its outline crosses itself'}")
+            lap("the cover laid flat")
             # the flat cover cut in two, stitched: the part with the slits and the one with the
             # tabs, in place, overlapping as they're joined, below the whole one; outlines
             # only, what's cut
@@ -257,31 +345,42 @@ def do_stuff(doc):
             for name, half in (("cover-dev-slits", slits), ("cover-dev-tabs", tabs)):
                 hb = half.BoundBox
                 Part.show( Part.makeCompound(half.Wires).translate(move), name )
+                if g["folds"][name.split("-")[-1]]:    # its fold lines, drawn, not cut
+                    Part.show( Part.makeCompound(g["folds"][name.split("-")[-1]]).translate(move), name + "-folds" )
                 print(f"{name}: {hb.XLength:.1f} × {hb.YLength:.1f} mm, {len(half.Faces)} face(s), "
                       f"{len(half.Wires)} outline(s)")
+            lap("the cover cut in two")
             # each half on its own sheet, beside the diffuser's
-            show_on_sheet(slits.copy(), "cover-slits", FreeCAD.Vector(500, -1000, 0))
-            show_on_sheet(tabs.copy(), "cover-tabs", FreeCAD.Vector(1000, -1000, 0))
+            show_on_sheet(slits.copy(), "cover-slits", FreeCAD.Vector(500, -1000, 0),
+                          folds=g["folds"]["slits"], cut_color=P.cutColor, fold_color=P.foldColor)
+            show_on_sheet(tabs.copy(), "cover-tabs", FreeCAD.Vector(1000, -1000, 0),
+                          folds=g["folds"]["tabs"], cut_color=P.cutColor, fold_color=P.foldColor)
+            lap("the cover halves on sheets")
             # the diffuser with its front tabs laid flat, beside the flat cover
-            dflat = diff.unwrap(diff.diffuser, name="diffuser")
+            # its front, the tabs, inner tabs and relief holes, drawn in 2D on the developed cone
+            dflat = diff.diffuser_flat
             if dflat is not None:
-                dflat = diff.one_outline(dflat)     # no inner edges: the relief holes, 0.6 mm, stay
+                if len(dflat.Faces) > 1:            # no inner edges: the relief holes, 0.6 mm, stay
+                    dflat = diff.one_outline(dflat)
                 print(f"diffuser laid flat: {len(dflat.Faces)} face(s), {len(dflat.Wires)} outline(s)")
-                show_on_sheet(dflat.copy(), "diffuser", FreeCAD.Vector(0, -1000, 0))
+                show_on_sheet(dflat.copy(), "diffuser", FreeCAD.Vector(0, -1000, 0), cut_color=P.cutColor)
                 dbb = dflat.BoundBox
                 Part.show( dflat.translate(FreeCAD.Vector(400 + bb.XLength + 50 - dbb.XMin, -dbb.YMin, 0)), "diffuser-flat" )
                 print(f"diffuser laid flat: {dbb.XLength:.1f} × {dbb.YLength:.1f} mm")
+            lap("the diffuser laid flat, on its sheet")
             # the back plate, flat already, turned into the XY plane, on an A4 sheet: as
             # back_plate_complete, without bib2's slits
             pflat = diff.unwrap(diff.back_plate_complete, name="back-plate")
             if pflat is not None:
                 if len(pflat.Faces) > 1:        # one face keeps its exact curves; merging redraws them as polygons
                     pflat = diff.one_outline(pflat)
-                show_on_sheet(pflat, "back-plate", FreeCAD.Vector(1500, -1000, 0), 297, 210)
+                show_on_sheet(pflat, "back-plate", FreeCAD.Vector(1500, -1000, 0), 297, 210, cut_color=P.cutColor)
+            lap("the back plate on its sheet")
         # the slits, laid flat, mapped back onto the cover: they should sit on its front edge
         Part.show( Part.makeCompound([Part.makePolygon([diff.cover_to_3d(p) for p in s.OuterWire.discretize(Distance=0.5)])
                                       for s in diff.cover_dev_slits]), "cover-dev-slits-3d" )
-        Part.show( diff.back_plate_complete.cut(diff.bib2_slits) if SHOW_OTHER_BIBS else diff.back_plate_complete,
+        Part.show( diff.back_plate_complete.cut(diff.bib2_slits) if SHOW_BIBS and SHOW_OTHER_BIBS
+                   else diff.back_plate_complete,
                    "back-plate" )     # with bib2's slits when it's shown
         # the side curve the diffuser's cut by, seen from the side, at x = 0, and its
         # control points, the spline's poles, which it bends toward but doesn't pass
@@ -292,6 +391,9 @@ def do_stuff(doc):
         Part.show( diff.view.sides(diff.view.tip.y, 300), "view-bare" )     # open, its four sides from its tip
         # the lens, a cylinder its size back from its front, at y = 0
         Part.show( Part.makeCylinder(diff.P.lensDia/2, diff.P.lensLength, -Y*diff.P.lensLength, Y), "lens" )
+        # the flash baffles, 16 of them, each in its own PDF and all on one sheet
+        show_baffles(P, FreeCAD.Vector(2000, -1000, 0))
+        lap("the rest")
         return
 
     parts = diffuser_parts(diff)

@@ -3,7 +3,7 @@
     Geometric Model Generation for a three vane trap
 """
 
-import os, sys, time, traceback, FreeCAD, Part
+import os, sys, math, time, traceback, FreeCAD, Part
 sys.path.append(os.path.join(os.path.dirname(__file__), "lib"))
 
 import tritrap.model as model
@@ -52,6 +52,11 @@ BEAM_SEARCH = False   # search for a better order of parts than the fixed rules 
 BEAM_WIDTH = 3        # partial layouts kept at each step of the search for the order of parts
 BEAM_TIMEOUT = 15*60  # seconds all the searches together may take, split evenly; each stops with the best found
 SHEET = (1000, 700)
+# temporarily: no nesting, just the one part SINGLE_PART on a sheet of its own,
+# SINGLE_BORDER mm round it
+NEST = False
+SINGLE_PART = "top1"     # the first top pie slice
+SINGLE_BORDER = 10
 
 def nest_angles(name):
     """Angles a part may be nested at: the disc looks the same at any, the nearly
@@ -61,6 +66,70 @@ def nest_angles(name):
     if name.startswith("vane"):
         return every(90)
     return every(5)
+
+RED, BLUE = (255, 0, 0), (0, 0, 255)
+
+# on the roll, the parts this many, nearest this far from its start, in mm, are blue in
+# the PDF, the others red
+BLUE_COUNT, BLUE_AT = 2, 500
+
+def roll_colors(shapes, count=BLUE_COUNT, at=BLUE_AT):
+    """The colors of the shapes nested on the roll, in a PDF: the count whose middles
+    lie nearest at mm along the roll, from its start, y = 0, blue; the others red."""
+    nearest = sorted(range(len(shapes)), key=lambda k: abs(shapes[k].BoundBox.Center.y - at))[:count]
+    return [BLUE if k in nearest else RED for k in range(len(shapes))]
+
+def show_single(trap, flats, name=SINGLE_PART, border=SINGLE_BORDER):
+    """Show the flat part name on a sheet of its own, below the assembled model: the
+    sheet its bounding box and border mm round it, outlined; write its cutting
+    paths, the drawing the sheet, to tritrap-<name>.svg and .pdf; print the sheet's size.
+    Turned first, in 1° steps, to the angle giving the smallest sheet, by area."""
+    c = flats[name].BoundBox.Center
+    def turned(a): return flats[name].copy().rotate(c, vec(0, 0, 1), a)
+    def area(a):
+        b = turned(a).BoundBox
+        return (b.XLength + 2*border)*(b.YLength + 2*border)
+    angle = min(range(180), key=area)
+    flat = turned(angle)
+    bb = flat.BoundBox
+    w, h = bb.XLength + 2*border, bb.YLength + 2*border
+    corner = vec(0, -trap.P.width - h)                       # the sheet's, below the model
+    placed = flat.copy().translate(corner + vec(border - bb.XMin, border - bb.YMin))
+    Part.show(Part.makePolygon([corner + vec(x, y) for x, y in ((0, 0), (w, 0), (w, h), (0, h), (0, 0))]),
+              f"{name}-sheet")
+    Part.show(placed, f"{name}-on-sheet")
+    path = os.path.join(OUT_DIR, f"tritrap-{name}")
+    export_svg([placed], path + ".svg", size=(w, h), origin=(corner.x, corner.y))
+    export_pdf([placed], path + ".pdf", size=(w, h), origin=(corner.x, corner.y))
+    print(f"{name} on a sheet of its own, turned {angle}°: {w:.1f} × {h:.1f} mm, the part {bb.XLength:.1f} × {bb.YLength:.1f} mm "
+          f"with {border} mm round it; cutting paths written to {path}.svg and .pdf")
+
+def rounded_square(corner, side, r):
+    """A square side mm, its lower left corner at corner, in the XY plane, its corners
+    rounded r, as a face."""
+    x0, y0, x1, y1 = corner.x, corner.y, corner.x + side, corner.y + side
+    h = r*(1 - 1/math.sqrt(2))                  # a rounded corner's middle in from its corner
+    def arc(a, m, b): return Part.Arc(vec(*a), vec(*m), vec(*b)).toShape()
+    return Part.Face(Part.Wire([
+        Part.makeLine(vec(x0 + r, y0), vec(x1 - r, y0)), arc((x1 - r, y0), (x1 - h, y0 + h), (x1, y0 + r)),
+        Part.makeLine(vec(x1, y0 + r), vec(x1, y1 - r)), arc((x1, y1 - r), (x1 - h, y1 - h), (x1 - r, y1)),
+        Part.makeLine(vec(x1 - r, y1), vec(x0 + r, y1)), arc((x0 + r, y1), (x0 + h, y1 - h), (x0, y1 - r)),
+        Part.makeLine(vec(x0, y1 - r), vec(x0, y0 + r)), arc((x0, y0 + r), (x0 + h, y0 + h), (x0 + r, y0))]))
+
+def show_test_cut(trap, count=2, side=25.4, gap=5, r=3, border=5):
+    """A test for the cutter, apart from the trap: count squares side mm, an inch,
+    gap mm apart in a row, their corners rounded r; shown left of the model, and
+    written to test-cut.pdf only, the drawing them and border mm round them."""
+    squares = [rounded_square(vec(-trap.P.width - count*side - (count - 1)*gap + k*(side + gap), 0), side, r)
+               for k in range(count)]
+    test = Part.makeCompound(squares)
+    Part.show(test, "test-cut")
+    path = os.path.join(OUT_DIR, "test-cut.pdf")
+    bb = test.BoundBox
+    w, h = export_pdf(squares, path, size=(bb.XLength + 2*border, bb.YLength + 2*border),
+                      origin=(bb.XMin - border, bb.YMin - border))
+    print(f"test cut: {count} squares {side} mm, {gap} mm apart, corners rounded {r} mm; "
+          f"{w:.1f} × {h:.1f} mm with {border} mm round them, written to {path}")
 
 def show_nested(trap, flats, sheet=SHEET):
     """Show the flat parts nested on sheets, below the assembled model, the sheets
@@ -119,7 +188,10 @@ def show_nested_on_roll(trap, flats, width=ROLL_WIDTH, scores=("top", "centroid"
     (order, score), (placed, length) = min(results.items(), key=lambda r: r[1][1])
     base = os.path.join(OUT_DIR, "tritrap-nested")
     export_svg([p.shape for p in placed], base + ".svg", size=(width, length))
-    export_pdf([p.shape for p in placed], base + ".pdf", size=(width, length))
+    shapes = [p.shape for p in placed]
+    export_pdf(shapes, base + ".pdf", size=(width, length), color=roll_colors(shapes))
+    blue = [p.name for p, c in zip(placed, roll_colors(shapes)) if c == BLUE]
+    print(f"  blue in the PDF, nearest {BLUE_AT} mm along the roll: {', '.join(blue)}")
     print(f"  cutting paths written to {base}.svg and .pdf")
     corner = vec(0, -trap.P.width - length)
     Part.show(Part.makePolygon([corner + vec(x, y) for x, y in
@@ -136,6 +208,11 @@ def do_stuff(doc):
     for name, shp in trap_parts(trap).items():
         Part.show( shp, name )
     flats = show_unwrapped(trap)
+    show_test_cut(trap)
+    if SINGLE_PART:
+        show_single(trap, flats)
+    if not NEST:
+        return
     if ROLL_WIDTH:
         show_nested_on_roll(trap, flats)
     else:

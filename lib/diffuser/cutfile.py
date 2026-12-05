@@ -17,6 +17,7 @@ import math
 import Part
 
 HAIRLINE = 0.01     # mm, the stroke width laser cutter software takes for a cut line
+PDF_HAIRLINE = 0.001    # mm, the same in PDFs, thinner: 0.0028 pt
 PT = 72/25.4        # PDF points per mm
 
 def _paths(shapes, deflection):
@@ -108,10 +109,11 @@ def _sweep(a, m, b):
     return 1 if (m[0] - a[0])*(b[1] - m[1]) - (m[1] - a[1])*(b[0] - m[0]) > 0 else 0
 
 def export_pdf(shapes, path, size=None, origin=(0, 0), color=(255, 0, 0),
-               stroke_width=HAIRLINE, deflection=0.01):
+               stroke_width=PDF_HAIRLINE, deflection=0.01):
     """Write the flat shapes, lying in the XY plane, to a one page PDF file at path,
-    the page the drawing's size; the parameters as export_svg's. Arcs become
-    Bezier curves, at most a quarter circle each. Returns the drawing's size."""
+    the page the drawing's size; the parameters as export_svg's, but color may be a
+    list too, one RGB for each shape. Arcs become Bezier curves, at most a quarter
+    circle each. Returns the drawing's size."""
     (width, height), (ox, oy) = _area(shapes, size, origin)
 
     def pt(p): return f"{(p.x - ox)*PT:.4f} {(p.y - oy)*PT:.4f}"   # PDF's y points up, like the model's
@@ -144,10 +146,12 @@ def export_pdf(shapes, path, size=None, origin=(0, 0), color=(255, 0, 0),
             return f"{pt(seg[1])} l"
         return arc(*seg[1:]) if kind == "A" else "h"
 
-    r, g, b = color
-    lines = [f"{r/255:.4f} {g/255:.4f} {b/255:.4f} RG", f"{stroke_width*PT:.4f} w", "1 J 1 j"]
-    for p in _paths(shapes, deflection):
-        lines += [command(s) for s in p] + ["S"]
+    colors = color if isinstance(color, list) else [color]*len(shapes)
+    lines = [f"{stroke_width*PT:.4f} w", "1 J 1 j"]
+    for shape, (r, g, b) in zip(shapes, colors):
+        lines.append(f"{r/255:.4f} {g/255:.4f} {b/255:.4f} RG")
+        for p in _paths([shape], deflection):
+            lines += [command(s) for s in p] + ["S"]
     stream = "\n".join(lines).encode("ascii")
 
     W, H = width*PT, height*PT

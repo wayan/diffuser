@@ -66,11 +66,11 @@ class Params:
     thickness: float = 0.7        # sheet thickness
     coverFrontMargin: float = 8
     coverFoldWidth: float = 14
+    cutColor: tuple = (255, 0, 0)     # cut lines in the cut files, the parts' outlines and holes: clear red
+    foldColor: tuple = (0, 0, 255)    # fold lines in the cut files, drawn, not cut: pure blue
     mountOffset: float = 5        # mount plane and cover folds in from the back plate
     coverFoldHoleInset: float = 12    # the cover folds' snapper holes in from the folds' ends
     cornerMarkDia: float = 1      # small holes marking the cover folds' corners
-    coverMountHoleBack: float = 20    # the cover's mount hole behind the flash point
-    coverMountHoleUp: float = 12      # and above it
 
     backPlateAtAxis: float = -10  # where the back plate crosses the lens's axis, in front of the lens's front; negative: behind it
     backPlateTopBehindFlash: float = 20  # its top, under the flash head, this far behind the head's front bottom edge
@@ -104,8 +104,8 @@ class Params:
     frontTabWidth: float = 20         # each one's length along the edge
     backPlateTabDepth: float = 20
     innerTabDepth: float = 15
+    innerTabGap: float = 1        # the inner tabs this far short of the front tabs, along the edge
 
-    coverConnectedByTabs: bool = False
 
     # flaps holding the flash head, with slots for a strap
     flashFlapDepth: float = 35
@@ -121,7 +121,6 @@ class Params:
     flashBehindLens: float = field(init=False)  # the flash head's front behind the lens's front
 
     coverStitch: StitchParams = field(default_factory=StitchParams)
-    backPlateStitch: StitchParams = field(default_factory=StitchParams)
 
     withBib: bool = False         # the bib, left out for now
     bibBackShape: str = "plate"   # the new bib, a separate piece: its back edge "plate", in the back plate's plane, on from the cover's side lines, or "xz"
@@ -138,9 +137,6 @@ class Params:
     bibFlapWidth: float = 18      # shoulder flaps of the bib's mount, along its edge
     bibFlapHeight: float = 18     # and in from it
     bibFlapHoleInset: float = 10  # their snapper holes in from the edge
-    bibSnapFirst: float = 10      # the bib's wings' snaps on the cover, up its side edge from the diffuser's bottom corner
-    bibSnapSpacing: float = 22    # the second one this much further up
-    bibSnapInset: float = 10      # both this far in from the edge, where the cover's fold lies behind it
 
     # bib2, a cone from an arc round the lens on the back plate, tabbed into it
     bib2PlateMargin: float = 20   # its back edge's ends this far out from the back plate's inner side, its lens opening, at the lens's radius: room round the tabs and slits
@@ -150,6 +146,9 @@ class Params:
     bib2Spread: float = 25        # degrees its sides open outward, seen from above
     bib2Depth: float = 180        # its rulings past its back edge
     bib2LensClearance: float = 5  # the lens cut out of it this much wider round
+    bib2TabAt: tuple = (0.15, 0.85)   # its tabs into the back plate, as fractions along its back edge
+    bib2TabLength: float = 10     # along it
+    bib2TabDepth: float = 8       # through the plate
 
     # bib3, a sheet bent by two closed darts: a flat band, falling, with a cone at each end
     bib3Below: float = 12         # its back dart's apex this far under the lens
@@ -171,19 +170,14 @@ class Params:
     bib4Angle: float = 30         # degrees the line from its back edge's bottom to its front edge's falls below the Y axis: its depth
     bib4Rho: float = 0.4          # its front edge's halves' fullness; under 0.5 elliptic arcs
     bib4LensClearance: float = 5  # the lens cut out of it this much wider round
+    bib4Reach: float = 0.75       # cut to reach this much of the diffuser's depth along Y, from the lens's front, along its bottom line
+    bib4BodyHalfWidth: float = 110    # laid flat, cut: its body this wide each side of its middle, its front half an ellipse as wide
+    bib4FlatRoundDepth: float = 50       # and coming this far back at its sides
+    bib4Melt: float = 20          # laid flat, cut: where its handles meet its body rounded this much
+    bib4BodyBulge: float = 10     # laid flat, cut: its body's sides bulging out this much between the back and the round front
+    bibHandleWidth: float = 25    # laid flat, cut: its handles, strips this wide along its back edge, to attach it by
+    bib4HandleTaper: float = 40   # its handles tapering smoothly to nothing over this toward the back edge's ends
 
-    # the bib limiter, a closed curve in the YZ plane to cut bib4 by
-    bibLimiterMargin: float = 5   # below its bottom line, behind its back, above its top
-    bibLimiterFollow: float = 0.5 # it follows the bottom line this much of the way to its nose, in y
-    bibLimiterReach: float = 0.75 # its nose, the front's middle, at this much of the diffuser's depth along Y, from the lens's front
-    bibRoundHalfWidth: float = 80 # its front, seen from above, half an ellipse this wide each side
-    bibRoundDepth: float = 60     # and coming this far back at its sides
-    bibHandleWidth: float = 25    # above its nose only a strip this wide along the back plate stays, the handle
-    bibHandleDrop: float = 0.6    # its front line, parallel to the back plate, down this much of the way from the top to the nose's height: the dip's depth
-    bibLimiterTop: float = 20     # its top, this high above the lens's axis, crossing bib4's back edge where it rises higher
-    bib2TabAt: tuple = (0.15, 0.85)   # its tabs into the back plate, as fractions along its back edge
-    bib2TabLength: float = 10     # along it
-    bib2TabDepth: float = 8       # through the plate
     skipMiddleTab: bool = False
 
     def __post_init__(self):
