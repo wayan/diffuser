@@ -2028,7 +2028,7 @@ class Model:
                 u_min = du.lerp(*e.ParameterRange, -0.1)
                 u_max = e.Curve.parameterAtDistance(self.P.tabCutWidth, e.FirstParameter)
 
-            return dt.tabFaceRec(Part.Edge(e.Curve, u_min, u_max), self.diffuser_cone.Surface,  [0, -1.1*self.P.thickness])
+            return dt.tabFaceRec(Part.Edge(e.Curve, u_min, u_max), self.diffuser_cone.Surface,  [0, -self.P.backPlateThickness])
 
         e = du.sub_edge(self.back_plate_rim, ps)
         depths = [k*self.P.backPlateTabDepth for k in [0.2, -1]]

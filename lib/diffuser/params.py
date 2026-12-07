@@ -76,6 +76,7 @@ class Params:
     backPlateTopBehindFlash: float = 20  # its top, under the flash head, this far behind the head's front bottom edge
     backPlateSideExtension: float = 8 # the back plate's sides on past the cover's corners
     backPlateDrop: float = 15     # and then down
+    backPlateThickness: float = 1.2   # the back plate's sheet thickness
 
     diffuserBottomOverhang: float = 45  # the diffuser's bottom corners out past the lens's edge
     diffuserBottomDrop: float = 0.2     # and below the lens center, as a fraction of lensDia

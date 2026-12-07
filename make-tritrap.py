@@ -32,6 +32,8 @@ def show_unwrapped(trap):
     offset = Y*trap.P.width     # past the assembled model's footprint
     flats = {}
     for name, shp in trap_parts(trap).items():
+        if not shp.Faces:
+            raise ValueError(f"part {name} came out empty")
         flat = trap.unwrap(shp)
         flats[name] = flat.copy()
         Part.show( g.add(flat).translate(offset), f"{name}-u" )
@@ -42,19 +44,19 @@ def show_unwrapped(trap):
         print(f"  {name:12} {bb.XLength:7.1f} × {bb.YLength:7.1f}")
     return flats
 
-# material the flat parts are nested on: a roll this wide, in mm, or with None,
-# sheets of SHEET, width × height in mm
 # where the cutting paths are written
 OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-ROLL_WIDTH = 610
+# material the flat parts are nested on: rolls this wide, in mm, each on its own, or
+# with none, sheets of SHEET, width × height in mm
+ROLL_WIDTHS = (610, 1015)
 BEAM_SEARCH = False   # search for a better order of parts than the fixed rules give
 BEAM_WIDTH = 3        # partial layouts kept at each step of the search for the order of parts
 BEAM_TIMEOUT = 15*60  # seconds all the searches together may take, split evenly; each stops with the best found
 SHEET = (1000, 700)
-# temporarily: no nesting, just the one part SINGLE_PART on a sheet of its own,
-# SINGLE_BORDER mm round it
-NEST = False
+# nest the flat parts; besides, with SINGLE_PART, that part alone on a sheet of its
+# own, SINGLE_BORDER mm round it
+NEST = True
 SINGLE_PART = "top1"     # the first top pie slice
 SINGLE_BORDER = 10
 
@@ -156,10 +158,11 @@ def show_nested(trap, flats, sheet=SHEET):
     if unplaced:
         print("  too big for a sheet:", ", ".join(unplaced))
 
-def show_nested_on_roll(trap, flats, width=ROLL_WIDTH, scores=("top", "centroid")):
-    """Nest the flat parts on a roll for each rule ordering them and each way of
-    scoring their places, print the length each needs, and show the shortest
-    layout below the assembled model, the used length of the roll outlined."""
+def show_nested_on_roll(trap, flats, width, at=0, scores=("top", "centroid")):
+    """Nest the flat parts on a roll width mm wide for each rule ordering them and
+    each way of scoring their places, print the length each needs, and show the
+    shortest layout below the assembled model, at mm to the right, the used length
+    of the roll outlined; write its cutting paths to tritrap-nested-<width>.svg and .pdf."""
     items = [(name, flat, nest_angles(name)) for name, flat in flats.items()]
     results = {}
     for order in ORDERS:
@@ -186,18 +189,18 @@ def show_nested_on_roll(trap, flats, width=ROLL_WIDTH, scores=("top", "centroid"
         print("  beam search: " + ", ".join(searched))
 
     (order, score), (placed, length) = min(results.items(), key=lambda r: r[1][1])
-    base = os.path.join(OUT_DIR, "tritrap-nested")
+    base = os.path.join(OUT_DIR, f"tritrap-nested-{width}")
     export_svg([p.shape for p in placed], base + ".svg", size=(width, length))
     shapes = [p.shape for p in placed]
     export_pdf(shapes, base + ".pdf", size=(width, length), color=roll_colors(shapes))
     blue = [p.name for p, c in zip(placed, roll_colors(shapes)) if c == BLUE]
     print(f"  blue in the PDF, nearest {BLUE_AT} mm along the roll: {', '.join(blue)}")
     print(f"  cutting paths written to {base}.svg and .pdf")
-    corner = vec(0, -trap.P.width - length)
+    corner = vec(at, -trap.P.width - length)
     Part.show(Part.makePolygon([corner + vec(x, y) for x, y in
-                                ((0, 0), (width, 0), (width, length), (0, length), (0, 0))]), "roll")
+                                ((0, 0), (width, 0), (width, length), (0, length), (0, 0))]), f"roll{width}")
     for p in placed:
-        Part.show(p.shape.translate(corner), f"{p.name}-n")
+        Part.show(p.shape.translate(corner), f"{p.name}-n{width}")
     print(f"  order: {' '.join(p.name for p in placed)}")
     print(f"Roll needed: {length:.0f} mm long, {width} mm wide (ordered by {order}, scored by {score})")
 
@@ -213,8 +216,11 @@ def do_stuff(doc):
         show_single(trap, flats)
     if not NEST:
         return
-    if ROLL_WIDTH:
-        show_nested_on_roll(trap, flats)
+    if ROLL_WIDTHS:
+        at = 0
+        for width in ROLL_WIDTHS:     # side by side
+            show_nested_on_roll(trap, flats, width, at)
+            at += width + 100
     else:
         show_nested(trap, flats)
 
