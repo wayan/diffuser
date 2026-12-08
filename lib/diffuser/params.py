@@ -122,6 +122,10 @@ class Params:
     innerLayerRadius: float = 50
     innerLayerAxisBehind: float = 0   # its axis this far behind the head's front, nearer the flash tube
     innerLayerMinGap: float = 10      # it must stay at least this far from the diffuser, never touching it
+    innerLayerTabWidth: float = 15    # its dart tabs, into the back plate and the cover, along its edge
+    innerLayerTabCut: float = 2.5     # the undercut each side of a tab's stem, along the edge: the dart's barbs
+    innerLayerTabDepth: float = 10    # how far a tab reaches out past the edge, in its middle
+    innerLayerPlateTabInset: float = 20   # its tabs into the back plate this far in from its corners
 
     # calculated fields
     flashHeadHeight: float = field(init=False)

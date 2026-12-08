@@ -248,8 +248,9 @@ def show_inner_layer(diff, at):
     from the flash head and the diffuser and whether it's in the lens's view, printed;
     laid flat on a sheet its size and 10 mm round, written to inner-layer.pdf."""
     P, hood = diff.P, diff.inner_layer
+    complete = diff.inner_layer_complete      # with its tabs, into the back plate and the cover
     bb = hood.BoundBox
-    show( hood, "inner-layer", "3d" )
+    show( complete, "inner-layer", "3d" )
     print(f"inner layer: radius {P.innerLayerRadius:g} mm, {hood.Area:.0f} mm², "
           f"x {bb.XMin:.1f} … {bb.XMax:.1f}, y {bb.YMin:.1f} … {bb.YMax:.1f}, z {bb.ZMin:.1f} … {bb.ZMax:.1f}")
     if bb.XLength > 300:
@@ -259,7 +260,7 @@ def show_inner_layer(diff, at):
     seen = hood.common(diff.view_solid)
     if seen.Area > 1e-6:
         print(f"warning: inner layer: {seen.Area:.0f} mm² of it IN THE LENS'S VIEW")
-    flat = diff.unwrap(hood, name="inner-layer")
+    flat = diff.unwrap(complete, name="inner-layer")
     if flat is not None:
         show_on_sheet(flat, "inner-layer", at, margin=10, cut_color=P.cutColor)
 

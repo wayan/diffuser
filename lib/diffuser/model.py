@@ -915,7 +915,8 @@ class Model:
                           f"at x {p.x:.1f}, y {p.y:.1f}")
         face = Part.Face(Part.Wire(edges))
         snaps = [Part.Face(Part.Wire(Part.makeCircle(dia/2, p, vec(0, 0, 1)))) for p, dia in marks]
-        self._cover_dev_holes = self.cover_dev_slits + snaps     # for the halves, see cover_dev_holes
+        # the slits for the front tabs and the inner layer's tabs, the holes
+        self._cover_dev_holes = self.cover_dev_slits + self.cover_dev_inner_slits + snaps   # for the halves, see cover_dev_holes
         self._cover_dev_folds = folds                            # see cover_dev_folds
         out = face.cut(self._cover_dev_holes)
         print(f"cover laid flat: outline {'valid' if face.isValid() else 'NOT valid'}, {len(edges)} edges; "
@@ -2192,19 +2193,22 @@ class Model:
         ]
 
     def back_plate_slot(self, us):
-        plate_axis = self.back_plate_plane.Axis
-
+        """The back plate's slit for the diffuser's tab at us along back_plate_rim."""
         slot_edge = Part.Edge(
             self.back_plate_rim.Curve,
             *map(du.lerp_fn(*self.back_plate_rim.ParameterRange), us)
         )
+        return self._dart_slit(slot_edge, self.back_plate_plane.Axis, self.P.tabCutWidth)
 
-        # its middle the tab's stem exactly, between the undercuts, the very piece of the
-        # rim; its ends past it only as far along the curve as the tab, tabCutWidth, the
-        # dart's head: circular arcs leaving the curve at slotEndAngle, a corner, and
-        # ending slotEndOffset off it, both to the same side
+    def _dart_slit(self, slot_edge, plate_axis, cut):
+        """The slit for a dart tab standing on slot_edge, in the plane square to
+        plate_axis, its stem cut in from both ends: its middle the tab's stem exactly,
+        between the undercuts, the very piece of the edge; its ends past it only as far
+        along the edge as the tab, cut, the dart's head: circular arcs leaving the edge at
+        slotEndAngle and ending slotEndOffset off it, both to the same side; w wide, its
+        ends rounded. As a face."""
         u_inner_start, u_inner_end = (
-            du.edge_at_dist(slot_edge, self.P.tabCutWidth, from_end)
+            du.edge_at_dist(slot_edge, cut, from_end)
             for from_end in (False, True)
         )
         stem = Part.Edge(slot_edge.Curve, u_inner_start, u_inner_end)
@@ -2217,7 +2221,7 @@ class Model:
             t = stem.tangentAt(u).normalize()*sign        # along the curve, outward
             side = plate_axis.cross(stem.tangentAt(u)).normalize()
             # its rounded end, w/2 round, reaching just the tab's end
-            q = p + t*(self.P.tabCutWidth - w/2) + side*self.P.slotEndOffset
+            q = p + t*(cut - w/2) + side*self.P.slotEndOffset
             a = math.radians(self.P.slotEndAngle)
             d = t*math.cos(a) + side*math.sin(a)          # leaving the curve
             v = q - p
@@ -2245,6 +2249,7 @@ class Model:
             *self.make_cover_holes(1),
             *self.make_cover_holes(0),
             *map(self.back_plate_slot, self.back_plate_tab_params),
+            *self.inner_layer_plate_slits,
             *(self._bib.snap_holes if self.P.withBib else []),
         ])
 
@@ -2338,6 +2343,114 @@ class Model:
             raise ValueError(f"inner layer: only {gap:.1f} mm from the diffuser, less than innerLayerMinGap, "
                              f"{self.P.innerLayerMinGap:g} mm: make innerLayerRadius smaller")
         return hood
+
+    @cached_property
+    def inner_layer_edges(self):
+        """The inner layer's edges: (its bottom, on the back plate, a straight line along X;
+        its top, along the cover, its pieces chained into one spline from left, -x, to
+        right)."""
+        hood, n, p0 = self.inner_layer, self.back_plate_normal, self.back_plate_point
+
+        def on_plate(e):
+            return all(abs((e.valueAt(u) - p0).dot(n)) < 1e-3 for u in du.linspace(*e.ParameterRange, 4))
+        bottom = [e for e in hood.Edges if on_plate(e)]
+        top = [e for e in hood.Edges if not on_plate(e) and e.distToShape(self.cover_base)[0] < 1e-2]
+        if len(bottom) != 1 or not top:
+            raise ValueError(f"inner layer: {len(bottom)} edge(s) on the back plate, {len(top)} along the cover; "
+                             f"one and some wanted")
+        pts = Part.Wire(Part.__sortEdges__(top)).discretize(Distance=1.0)
+        if pts[0].x > pts[-1].x:
+            pts.reverse()
+        return bottom[0], self._spline_through(pts)
+
+    @staticmethod
+    def _edge_piece(e, a, b):
+        """The piece of the edge e from a to b mm along it."""
+        return Part.Edge(e.Curve, *(e.Curve.parameterAtDistance(l, e.FirstParameter) for l in (a, b)))
+
+    @cached_property
+    def inner_layer_tab_edges(self):
+        """Where the inner layer's tabs go, as the pieces of its edges they stand on,
+        innerLayerTabWidth long: {"plate": two on its bottom, innerLayerPlateTabInset in
+        from its corners; "cover": two on its top, at its upper corners, where the cover
+        turns from its sides to its top, the edge running at 45° there, seen from the
+        front}."""
+        P, w = self.P, self.P.innerLayerTabWidth
+        bottom, top = self.inner_layer_edges
+        L = bottom.Length
+        if L < 2*(P.innerLayerPlateTabInset + w):
+            print(f"warning: inner layer: its bottom edge, {L:.1f} mm, too short for two tabs "
+                  f"{P.innerLayerPlateTabInset:g} mm in from its corners")
+        i = P.innerLayerPlateTabInset
+        plate = [self._edge_piece(bottom, i, i + w), self._edge_piece(bottom, L - i - w, L - i)]
+        # the upper corners: on each half, where the edge runs at 45° between up and across
+        n = max(2, round(top.Length))
+        ls = [top.Length*k/n for k in range(n + 1)]
+        def slant(l):
+            t = top.tangentAt(top.Curve.parameterAtDistance(l, top.FirstParameter))
+            return abs(abs(t.x) - abs(t.z))
+        corners = [min((l for l in ls if l < top.Length/2), key=slant),
+                   min((l for l in ls if l > top.Length/2), key=slant)]
+        cover = [self._edge_piece(top, c - w/2, c + w/2) for c in corners]
+        for name, es in (("back plate", plate), ("cover", cover)):
+            for e in es:
+                m = e.valueAt((e.FirstParameter + e.LastParameter)/2)
+                print(f"inner layer: a tab into the {name} at x {m.x:.1f}, y {m.y:.1f}, z {m.z:.1f}")
+        return {"plate": plate, "cover": cover}
+
+    def _dart_tab(self, e, sfc, body, depth, cut, cut_depth):
+        """A dart tab on the surface sfc along the edge e of body, reaching depth out past
+        it in its middle, less toward its ends; its stem notched at both ends, cut wide
+        along the edge, cut_depth out from it: the sheet it goes through, its barbs
+        catching behind it. Out is the side away from body."""
+        # tabFaceRec's offsets run along the edge's secant crossed with the surface's
+        # normal: out the side its probe doesn't overlap body
+        probe = dt.tabFaceRec(e, sfc, [0, 2])
+        s = 1 if probe.common(body).Area < 0.5*probe.Area else -1
+        tab = dt.tabFaceCurved(e, sfc, [-s*1.0, s*depth])      # 1 mm into the body, so they surely join
+        notches = []
+        for from_end in (False, True):
+            if from_end:
+                u0, u1 = du.edge_at_dist(e, e.Length - cut), du.lerp(*e.ParameterRange, 1.1)
+            else:
+                u0, u1 = du.lerp(*e.ParameterRange, -0.1), du.edge_at_dist(e, cut)
+            notches.append(dt.tabFaceRec(Part.Edge(e.Curve, u0, u1), sfc, [0, s*cut_depth]))
+        return tab.cut(notches)
+
+    @cached_property
+    def inner_layer_complete(self):
+        """The inner layer with its dart tabs: into the back plate, notched for its
+        thickness, and into the cover, notched for the sheet's."""
+        P, hood = self.P, self.inner_layer
+        sfc, edges = hood.Surface, self.inner_layer_tab_edges
+        tabs = ([self._dart_tab(e, sfc, hood, P.innerLayerTabDepth, P.innerLayerTabCut, P.backPlateThickness)
+                 for e in edges["plate"]]
+                + [self._dart_tab(e, sfc, hood, P.innerLayerTabDepth, P.innerLayerTabCut, P.thickness)
+                   for e in edges["cover"]])
+        return hood.fuse(tabs).removeSplitter()
+
+    @cached_property
+    def inner_layer_plate_slits(self):
+        """The back plate's slits for the inner layer's tabs, as the diffuser's."""
+        return [self._dart_slit(e, self.back_plate_plane.Axis, self.P.innerLayerTabCut)
+                for e in self.inner_layer_tab_edges["plate"]]
+
+    def cover_to_flat(self, p):
+        """A point on the cover in 3D, on the flat cover."""
+        L = self.cover_dev_layout
+        return self._dev_map(p, L["tris3d"], L["tris2d"])
+
+    @cached_property
+    def cover_dev_inner_slits(self):
+        """The flat cover's slits for the inner layer's tabs: each tab's edge along the
+        cover taken onto the flat cover, a spline, the slit then made there as the back
+        plate's, in the XY plane."""
+        slits = []
+        for e in self.inner_layer_tab_edges["cover"]:
+            pts = [self.cover_to_flat(p) for p in e.discretize(Number=20)]
+            flat = self._spline_through([vec(p.x, p.y, 0) for p in pts])
+            slits.append(self._dart_slit(flat, Z, self.P.innerLayerTabCut))
+        return slits
 
     @cached_property
     def flash_head(self):
