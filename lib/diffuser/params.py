@@ -93,8 +93,9 @@ class Params:
     backPlateTabWidth: float = 25
     backPlateTabStart: float = 59
     tabCutWidth: float = 2.5
-    slotEndLength: float = 8      # the back plate's slots' ends curving away, along the slot
-    slotEndRadius: float = 5      # and the radius they curve by
+    slotEndOffset: float = 3      # the back plate's slots' ends, past the stem, tabCutWidth along the curve, end this far off it
+    slotEndAngle: float = 0       # degrees they leave the curve at, at the stem's ends: 0, tangentially, smoothly, then curving away to there
+    slotClearance: float = 0.5    # the back plate's slots this much wider than the sheet's thickness, for an easier fit
     coverSplitGap: float = 3      # the cover's cut past the end of the middle front tab
     reliefHoleDia: float = 0.6    # round holes against tearing, between the front tabs
 
@@ -109,11 +110,18 @@ class Params:
 
 
     # flaps holding the flash head, with slots for a strap
-    flashFlapDepth: float = 35
+    flashFlapDepth: float = 50
     flashFlapInset: float = 4     # in from the head's bottom and top
     strapWidth: float = 20
     strapThickness: float = 2
     strapMargin: float = 5
+
+    # the inner layer, a second diffusing layer: a hood round the flash head's front, a
+    # cylinder about an axis along X through the middle of the head's front, cut by the
+    # cover and the back plate
+    innerLayerRadius: float = 50
+    innerLayerAxisBehind: float = 0   # its axis this far behind the head's front, nearer the flash tube
+    innerLayerMinGap: float = 10      # it must stay at least this far from the diffuser, never touching it
 
     # calculated fields
     flashHeadHeight: float = field(init=False)

@@ -56,7 +56,7 @@ BEAM_TIMEOUT = 15*60  # seconds all the searches together may take, split evenly
 SHEET = (1000, 700)
 # nest the flat parts; besides, with SINGLE_PART, that part alone on a sheet of its
 # own, SINGLE_BORDER mm round it
-NEST = True
+NEST = False
 SINGLE_PART = "top1"     # the first top pie slice
 SINGLE_BORDER = 10
 
@@ -117,6 +117,18 @@ def rounded_square(corner, side, r):
         Part.makeLine(vec(x1, y0 + r), vec(x1, y1 - r)), arc((x1, y1 - r), (x1 - h, y1 - h), (x1 - r, y1)),
         Part.makeLine(vec(x1 - r, y1), vec(x0 + r, y1)), arc((x0 + r, y1), (x0 + h, y1 - h), (x0, y1 - r)),
         Part.makeLine(vec(x0, y1 - r), vec(x0, y0 + r)), arc((x0, y0 + r), (x0 + h, y0 + h), (x0 + r, y0))]))
+
+def export_flat(flats, gap=10):
+    """Write all the flat parts, side by side in a row gap mm apart, to
+    tritrap-flat.svg, a sheet as big as they take; no nesting."""
+    shapes, x = [], 0
+    for flat in flats.values():
+        bb = flat.BoundBox
+        shapes.append(flat.copy().translate(vec(x - bb.XMin, -bb.YMin)))
+        x += bb.XLength + gap
+    path = os.path.join(OUT_DIR, "tritrap-flat.svg")
+    w, h = export_svg(shapes, path)
+    print(f"all flat parts in a row, {w:.0f} × {h:.0f} mm, written to {path}")
 
 def show_test_cut(trap, count=2, side=25.4, gap=5, r=3, border=5):
     """A test for the cutter, apart from the trap: count squares side mm, an inch,
@@ -211,6 +223,7 @@ def do_stuff(doc):
     for name, shp in trap_parts(trap).items():
         Part.show( shp, name )
     flats = show_unwrapped(trap)
+    export_flat(flats)
     show_test_cut(trap)
     if SINGLE_PART:
         show_single(trap, flats)

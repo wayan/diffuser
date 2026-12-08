@@ -1925,7 +1925,8 @@ class Model:
         their chord, so they go straight through the slits, frontTabDepth in the middle,
         0.4 of it at their ends; the inner tabs between them and from the edge's ends on
         the back plate to the first and last, a band innerTabDepth wide along the edge's
-        own normal, innerTabGap short of each front tab; relief holes at the front tabs'
+        own normal, innerTabGap short of each front tab, the outermost two cut along the
+        back plate's edge; relief holes at the front tabs'
         ends, on the edge. One face, not yet turned for a sheet."""
         P, rim = self.P, self.front_rim
         flat, dev = self.diffuser_development
@@ -1945,6 +1946,21 @@ class Model:
         def at(l):
             """How far along the flat edge length l of the rim is."""
             return l/rim.Length*total
+
+        def behind_plate(corner, at):
+            """The flat beyond the back plate at the front edge's end, corner in place, at
+            laid flat: a half plane past the line through it along the back plate's
+            edge, back_plate_rim laid flat, 10 mm of it, the front edge on its other side."""
+            br = self.back_plate_rim
+            u, sign = min(((br.FirstParameter, 1), (br.LastParameter, -1)),
+                          key=lambda us: (br.valueAt(us[0]) - corner).Length)
+            q = dev.to_flat(br.valueAt(br.Curve.parameterAtDistance(sign*10, u)))
+            d = (vec(q.x, q.y, 0) - at).normalize()
+            m = vec(-d.y, d.x, 0)
+            if m.dot(edge[len(edge)//2] - at) > 0:
+                m = -m
+            L = 1000
+            return Part.Face(Part.makePolygon([at - d*L, at + d*L, at + d*L + m*L, at - d*L + m*L, at - d*L]))
 
         tabs, holes, ends = [], [], []
         for u0, u1 in self.front_tab_params:
@@ -1976,8 +1992,15 @@ class Model:
                 o = outward(base[max(k - 1, 0)], base[min(k + 1, len(base) - 1)])
                 out.append(p + o*P.innerTabDepth)
                 into.append(p - o*1.0)              # 1 mm into the body, so they surely join
-            tabs.append(Part.Face(Part.Wire([self._piece(into), Part.makeLine(into[-1], out[-1]),
-                                             self._piece(out[::-1]), Part.makeLine(out[0], into[0])])))
+            tab = Part.Face(Part.Wire([self._piece(into), Part.makeLine(into[-1], out[-1]),
+                                       self._piece(out[::-1]), Part.makeLine(out[0], into[0])]))
+            # the outermost ones, at the edge's ends on the back plate: their corners past
+            # the back plate cut off
+            if s0 == 0:
+                tab = tab.cut(behind_plate(rim.valueAt(rim.FirstParameter), edge[0])).Faces[0]
+            if s1 == total:
+                tab = tab.cut(behind_plate(rim.valueAt(rim.LastParameter), edge[-1])).Faces[0]
+            tabs.append(tab)
 
         # all facing the way the body does: faces in one plane facing opposite ways aren't merged
         up = flat.Faces[0].normalAt(0, 0).z > 0
@@ -2169,44 +2192,50 @@ class Model:
         ]
 
     def back_plate_slot(self, us):
-        sfc        = self.back_plate_plane
-        plate_axis = sfc.Axis
+        plate_axis = self.back_plate_plane.Axis
 
         slot_edge = Part.Edge(
             self.back_plate_rim.Curve,
             *map(du.lerp_fn(*self.back_plate_rim.ParameterRange), us)
         )
 
-        slot_end_length = self.P.slotEndLength
-        slot_end_radius = self.P.slotEndRadius
-        curve_steps     = 10
-        curve_angle     = math.degrees(slot_end_length / slot_end_radius)
-
+        # its middle the tab's stem exactly, between the undercuts, the very piece of the
+        # rim; its ends past it only as far along the curve as the tab, tabCutWidth, the
+        # dart's head: circular arcs leaving the curve at slotEndAngle, a corner, and
+        # ending slotEndOffset off it, both to the same side
         u_inner_start, u_inner_end = (
-            du.edge_at_dist(slot_edge, slot_end_length, from_end)
+            du.edge_at_dist(slot_edge, self.P.tabCutWidth, from_end)
             for from_end in (False, True)
         )
+        stem = Part.Edge(slot_edge.Curve, u_inner_start, u_inner_end)
+        w = self.P.thickness + self.P.slotClearance         # the slit's width
 
-        # Tangent step vectors for building the rounded ends
-        step_vec_start, step_vec_end = (
-            slot_edge.tangentAt(u).normalize() * slot_end_length / curve_steps
-            for u in (u_inner_start, u_inner_end)
-        )
+        def end_arc(u, sign):
+            """The end on from the stem at u, its end, sign 1, or its start, -1, from the
+            stem outward: an arc, a line where it comes out straight."""
+            p = stem.valueAt(u)
+            t = stem.tangentAt(u).normalize()*sign        # along the curve, outward
+            side = plate_axis.cross(stem.tangentAt(u)).normalize()
+            # its rounded end, w/2 round, reaching just the tab's end
+            q = p + t*(self.P.tabCutWidth - w/2) + side*self.P.slotEndOffset
+            a = math.radians(self.P.slotEndAngle)
+            d = t*math.cos(a) + side*math.sin(a)          # leaving the curve
+            v = q - p
+            m = v - d*v.dot(d)                            # square to d, toward q
+            if m.Length < 1e-6:
+                return Part.makeLine(p, q)
+            m.normalize()
+            r = v.dot(v)/(2*v.dot(m))                     # the circle touching d at p, through q
+            c = p + m*r
+            mid = c + ((p + q)*0.5 - c).normalize()*r
+            return Part.Arc(p, mid, q).toShape()
 
-        pts = Part.Edge(slot_edge.Curve, u_inner_start, u_inner_end).discretize(12)
-        for angle_step in du.linspace(0, curve_angle, curve_steps):
-            rot_end   = FreeCAD.Base.Rotation(plate_axis,  angle_step)
-            rot_start = FreeCAD.Base.Rotation(plate_axis, -angle_step)
-            pts.append(pts[-1] + rot_end.multVec(step_vec_end))
-            pts.insert(0, pts[0] - rot_start.multVec(step_vec_start))
+        start, end = end_arc(u_inner_start, -1), end_arc(u_inner_end, 1)
+        start.reverse()                                   # from its far end to the stem
+        path = Part.Wire([start, stem, end])
 
-        curved_slot = Part.BSplineCurve(pts).toShape()
-
-        return Part.makeCompound([
-            #dt.slotFace(curved_slot, sfc, self.P.thickness),
-            dt.tabFaceRecTan(curved_slot, sfc, [-self.P.thickness/2, self.P.thickness/2]),
-            *[du.circle2d(sfc, curved_slot.valueAt(u), 0.3) for u in curved_slot.ParameterRange],
-        ])
+        # the slit, w wide round it, its ends rounded
+        return Part.Face(path.makeOffset2D(w/2, openResult=False))
 
     @cached_property
     def back_plate_complete(self):
@@ -2266,6 +2295,49 @@ class Model:
     def cover_front_slots(self):
         """Builds the cutting shapes for the cover front flaps."""
         return [ dt.slotFace(du.sub_edge(self.front_rim, ps), self.cover_base.Surface, self.P.thickness) for ps in self.front_tab_params ]
+
+    @cached_property
+    def inner_layer_axis(self):
+        """The inner layer's axis, along X: a point on it, at x = 0, through the middle
+        of the flash head's front, innerLayerAxisBehind behind it."""
+        return self.flash_point + Z*(self.P.flashHeadHeight/2) - Y*self.P.innerLayerAxisBehind
+
+    @cached_property
+    def inner_layer(self):
+        """The inner layer, a second diffusing layer between the flash and the diffuser: a
+        cylinder innerLayerRadius about inner_layer_axis, along X, kept where it's inside:
+        in front of the back plate, in front of the cover's back edge, its XZ plane, and
+        under the cover, its main surface; the piece in front of the flash, a hood round
+        its front from the cover down to the back plate. Its seam behind, toward the
+        back plate, where it's cut away, so the hood is one face."""
+        R, c = self.P.innerLayerRadius, self.inner_layer_axis
+        seam = self.back_plate_normal          # square to X, the plate holding the X direction
+        start = c + seam*R - X*FAR
+        cyl = Part.makeLine(start, start + X*(2*FAR)).revolve(c, X, 360)
+        cyl = cyl.cut([self.back_plate_half_space, self._half_space(self.cover_back_point, -Y)])
+        front = Part.Vertex(c + Y*R)
+        d_cut = cyl.distToShape(front)[0] if cyl.Faces else None
+        # split by the cover, its main surface; the piece holding the hood's front, at x = 0.
+        # From the split's result itself, its map leaving the cut cylinder's pieces out: the
+        # cover's pieces among them, but the front's ~30 mm below the cover
+        split, _ = cyl.generalFuse([self.cover_base])
+        faces = split.Faces
+        dists = [f.distToShape(front)[0] for f in faces]
+        if not faces or min(dists) > 0.01:
+            print(f"inner layer: {len(cyl.Faces)} face(s) after the plate's and the back edge's cuts, "
+                  f"its front {d_cut} mm off them; {len(faces)} face(s) after the cover's split, its own among them:")
+            for f, d in zip(faces, dists):
+                b = f.BoundBox
+                print(f"  {f.Area:.0f} mm², {d:.2f} mm off its front, x {b.XMin:.1f} … {b.XMax:.1f}, "
+                      f"y {b.YMin:.1f} … {b.YMax:.1f}, z {b.ZMin:.1f} … {b.ZMax:.1f}")
+            raise ValueError(f"inner layer: no piece of it through its front, {front.Point}, under the cover")
+        hood = faces[dists.index(min(dists))]
+        # never touching the diffuser, the outer layer, its tabs and all
+        gap = hood.distToShape(self.diffuser)[0]
+        if gap < self.P.innerLayerMinGap:
+            raise ValueError(f"inner layer: only {gap:.1f} mm from the diffuser, less than innerLayerMinGap, "
+                             f"{self.P.innerLayerMinGap:g} mm: make innerLayerRadius smaller")
+        return hood
 
     @cached_property
     def flash_head(self):
